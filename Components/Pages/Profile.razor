@@ -195,9 +195,9 @@ else
         <div class="profile-page-details-head">
             <div>
                 <h2 class="reminder-settings-title">Audio and video</h2>
-                <p class="muted mb-0">Choose the microphone, speaker, and camera this browser uses. A headset, external speaker, or webcam shows up after you plug it in and refresh the list. Visits, calls, and voice recording use the saved choice.</p>
+                <p class="muted mb-0">Choose the microphone, speaker, and camera for this phone, tablet, or computer. A Bluetooth headset, external speaker, or camera shows up after you allow access. Visits, calls, and voice recording use the saved choice.</p>
             </div>
-            <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="RefreshMediaDevicesAsync" disabled="@(_mediaAction is not null)">
+            <button type="button" class="btn btn-outline-secondary btn-sm" data-mm-media="refresh" @onclick="RefreshMediaDevicesAsync" disabled="@(_mediaAction is not null)">
                 @(_mediaAction == "refresh" ? "Looking…" : "Refresh devices")
             </button>
         </div>
@@ -208,15 +208,19 @@ else
         }
         else
         {
-            @if (_mediaLabelsHidden)
+            @if (!_mediaSecure)
             {
-                <div class="alert alert-warning">Device names stay hidden until you allow the microphone and camera. Choose Refresh devices and allow access.</div>
+                <div class="alert alert-warning">Open this site with https so this phone or tablet can use the microphone and camera.</div>
+            }
+            else if (_mediaLabelsHidden)
+            {
+                <div class="alert alert-warning">Device names stay hidden until you allow the microphone and camera. Tap Refresh devices and allow access.</div>
             }
             <div class="row g-3">
                 <div class="col-md-4">
                     <label class="form-label" for="media-microphone">Microphone</label>
                     <select id="media-microphone" class="form-select" @bind="_audioInputId">
-                        <option value="">System default</option>
+                        <option value="">@(_handheld ? "This device or connected headset" : "System default")</option>
                         @for (var i = 0; i < _audioInputs.Count; i++)
                         {
                             var device = _audioInputs[i];
@@ -225,26 +229,36 @@ else
                     </select>
                     @if (_audioInputs.Count == 0)
                     {
-                        <div class="form-text">No microphone was found.</div>
+                        <div class="form-text">Tap Refresh devices and allow the microphone. A headset microphone then shows up here.</div>
                     }
                 </div>
                 <div class="col-md-4">
                     <label class="form-label" for="media-speaker">Speaker</label>
                     <select id="media-speaker" class="form-select" @bind="_audioOutputId">
-                        <option value="">System default</option>
+                        <option value="">@(_handheld && !_mediaSinkSupported && !_canPickSpeaker ? "Speaker or connected headset" : "System default")</option>
                         @for (var i = 0; i < _audioOutputs.Count; i++)
                         {
                             var device = _audioOutputs[i];
                             <option value="@device.DeviceId">@DeviceName(device, "Speaker", i)</option>
                         }
                     </select>
-                    @if (!_mediaSinkSupported)
+                    @if (_canPickSpeaker)
                     {
-                        <div class="form-text">This browser keeps the system speaker. Microphone and camera choices still apply.</div>
+                        <button type="button" class="btn btn-outline-secondary btn-sm mt-2" data-mm-media="pick-speaker" @onclick="PickSpeakerAsync" disabled="@(_mediaAction is not null)">
+                            @(_mediaAction == "pick" ? "Choosing…" : "Choose speaker")
+                        </button>
+                    }
+                    @if (_canPickSpeaker && _audioOutputs.Count == 0)
+                    {
+                        <div class="form-text">Choose speaker to pick a Bluetooth headset, wired headset, or external speaker.</div>
+                    }
+                    else if (!_mediaSinkSupported && !_canPickSpeaker)
+                    {
+                        <div class="form-text">Sound plays through this device's speaker, or through headphones or a Bluetooth speaker connected in its settings.</div>
                     }
                     else if (_audioOutputs.Count == 0)
                     {
-                        <div class="form-text">No speaker was found. Refresh after you allow the microphone.</div>
+                        <div class="form-text">No extra speaker was found yet. Connect one, then refresh or choose a speaker.</div>
                     }
                 </div>
                 <div class="col-md-4">
@@ -259,7 +273,7 @@ else
                     </select>
                     @if (_videoInputs.Count == 0)
                     {
-                        <div class="form-text">No camera was found.</div>
+                        <div class="form-text">Tap Refresh devices and allow the camera. Front, back, and external cameras then show up here.</div>
                     }
                 </div>
             </div>
@@ -271,6 +285,7 @@ else
                        class="media-device-preview"
                        autoplay
                        playsinline
+                       webkit-playsinline
                        muted
                        aria-label="Camera preview"></video>
             }
@@ -282,10 +297,10 @@ else
                 <button type="button" class="btn btn-purple" @onclick="SaveMediaDevicesAsync" disabled="@(_mediaAction is not null)">
                     @(_mediaAction == "save" ? "Saving…" : "Save devices")
                 </button>
-                <button type="button" class="btn btn-outline-secondary" @onclick="TestSpeakerAsync" disabled="@(_mediaAction is not null)">
+                <button type="button" class="btn btn-outline-secondary" data-mm-media="speaker" @onclick="TestSpeakerAsync" disabled="@(_mediaAction is not null)">
                     @(_mediaAction == "speaker" ? "Playing…" : "Test speaker")
                 </button>
-                <button type="button" class="btn btn-outline-secondary" @onclick="ToggleCameraAsync" disabled="@(_mediaAction is not null)">
+                <button type="button" class="btn btn-outline-secondary" data-mm-media="camera" @onclick="ToggleCameraAsync" disabled="@(_mediaAction is not null)">
                     @(_cameraPreview ? "Stop camera" : "Test camera")
                 </button>
             </div>
@@ -557,6 +572,9 @@ else
     private string? _mediaAction;
     private bool _mediaLabelsHidden;
     private bool _mediaSinkSupported;
+    private bool _canPickSpeaker;
+    private bool _mediaSecure = true;
+    private bool _handheld;
     private bool _cameraPreview;
     private bool _startPreview;
     private bool _disposed;
@@ -1048,7 +1066,7 @@ else
         _mediaMessage = null;
         try
         {
-            var catalog = await JS.InvokeAsync<MediaCatalog>("mmDevices.requestAccess");
+            var catalog = await JS.InvokeAsync<MediaCatalog>("mmDevices.consumeRefresh");
             ApplyCatalog(catalog);
             _mediaLoaded = true;
             _mediaMessage = _mediaLabelsHidden
@@ -1079,9 +1097,9 @@ else
                 AudioOutputId = _audioOutputId,
                 VideoInputId = _videoInputId
             });
-            _mediaMessage = _mediaSinkSupported || string.IsNullOrWhiteSpace(_audioOutputId)
+            _mediaMessage = _mediaSinkSupported || _canPickSpeaker || string.IsNullOrWhiteSpace(_audioOutputId)
                 ? "Audio and video devices saved for this browser."
-                : "Microphone and camera saved. This browser keeps the system speaker.";
+                : "Microphone and camera saved. Sound uses this device's speaker or the headset connected in its settings.";
         }
         catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException)
         {
@@ -1101,13 +1119,46 @@ else
         _mediaMessage = null;
         try
         {
-            var result = await JS.InvokeAsync<string>("mmDevices.testSpeaker", _audioOutputId);
+            var result = await JS.InvokeAsync<string>("mmDevices.consumeSpeakerTest", _audioOutputId);
             if (string.IsNullOrWhiteSpace(_audioOutputId))
-                _mediaMessage = "Played a short tone on the system speaker.";
+                _mediaMessage = _handheld
+                    ? "Played a short tone on this device's speaker or connected headset."
+                    : "Played a short tone on the system speaker.";
             else if (result == "default")
                 _mediaMessage = "Played a short tone through the system speaker. This browser cannot use that speaker.";
             else
                 _mediaMessage = "Played a short tone on the selected speaker.";
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException)
+        {
+            if (ex is not JSDisconnectedException)
+                _mediaError = MediaErrorText(ex);
+        }
+        finally
+        {
+            _mediaAction = null;
+        }
+    }
+
+    private async Task PickSpeakerAsync()
+    {
+        _mediaAction = "pick";
+        _mediaError = null;
+        _mediaMessage = null;
+        try
+        {
+            var picked = await JS.InvokeAsync<MediaDeviceOption>("mmDevices.consumePickSpeaker");
+            if (!string.IsNullOrWhiteSpace(picked?.DeviceId))
+            {
+                _audioOutputId = picked.DeviceId;
+                var catalog = await JS.InvokeAsync<MediaCatalog>("mmDevices.list");
+                ApplyCatalog(catalog);
+                var chosen = _audioOutputs.Find(device => string.Equals(device.DeviceId, picked.DeviceId, StringComparison.Ordinal));
+                if (chosen is not null && !string.IsNullOrWhiteSpace(picked.Label))
+                    chosen.Label = picked.Label;
+                _audioOutputId = picked.DeviceId;
+                _mediaMessage = "Speaker selected. Save devices to keep it on this browser.";
+            }
         }
         catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException)
         {
@@ -1195,6 +1246,9 @@ else
         ReplaceDevices(_videoInputs, catalog?.VideoInputs);
         _mediaLabelsHidden = catalog?.LabelsHidden ?? false;
         _mediaSinkSupported = catalog?.SinkSupported ?? false;
+        _canPickSpeaker = catalog?.CanPickSpeaker ?? false;
+        _mediaSecure = catalog?.Secure ?? true;
+        _handheld = catalog?.Handheld ?? false;
         EnsureChoice(_audioInputs, _audioInputId, "Saved microphone");
         EnsureChoice(_audioOutputs, _audioOutputId, "Saved speaker");
         EnsureChoice(_videoInputs, _videoInputId, "Saved camera");
@@ -1251,6 +1305,9 @@ else
         public MediaDeviceOption[]? VideoInputs { get; set; }
         public bool LabelsHidden { get; set; }
         public bool SinkSupported { get; set; }
+        public bool CanPickSpeaker { get; set; }
+        public bool Secure { get; set; } = true;
+        public bool Handheld { get; set; }
     }
 
     public sealed class MediaDeviceOption

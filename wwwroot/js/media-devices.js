@@ -48,6 +48,7 @@
             throw new Error("This browser could not store the device choice.");
         }
         applySpeech(next.audioOutputId);
+        applyRoute(next.audioOutputId);
         return next;
     }
 
@@ -64,17 +65,75 @@
         return result;
     }
 
+    function isHandheld() {
+        var ua = navigator.userAgent || "";
+        if (/Android|iPhone|iPad|iPod/i.test(ua))
+            return true;
+        return navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1;
+    }
+
+    function rememberedOutputs() {
+        try {
+            var raw = localStorage.getItem(KEY + "-outputs");
+            var parsed = raw ? JSON.parse(raw) : null;
+            return Array.isArray(parsed) ? parsed : [];
+        } catch (e) {
+            return [];
+        }
+    }
+
+    function rememberOutput(device) {
+        if (!device || !device.deviceId)
+            return;
+        var next = rememberedOutputs().filter(function (item) {
+            return item && item.deviceId !== device.deviceId;
+        });
+        next.push({ deviceId: device.deviceId, label: device.label || "Speaker" });
+        try {
+            localStorage.setItem(KEY + "-outputs", JSON.stringify(next.slice(-8)));
+        } catch (e) { /* the dropdown still shows it for this visit */ }
+    }
+
+    function mergeOutputs(outputs) {
+        var seen = {};
+        outputs.forEach(function (device) { seen[device.deviceId] = true; });
+        rememberedOutputs().forEach(function (device) {
+            if (!device || !device.deviceId || seen[device.deviceId])
+                return;
+            outputs.push({ deviceId: device.deviceId, label: device.label || "Speaker" });
+            seen[device.deviceId] = true;
+        });
+        return outputs;
+    }
+
+    function addPhoneCameras(videoInputs) {
+        if (!isHandheld())
+            return videoInputs;
+        var hasFront = videoInputs.some(function (device) { return /front|user|face|facetime/i.test(device.label || ""); });
+        var hasBack = videoInputs.some(function (device) { return /back|rear|environment/i.test(device.label || ""); });
+        if (!hasFront)
+            videoInputs.push({ deviceId: "facing:user", label: "Front camera" });
+        if (!hasBack)
+            videoInputs.push({ deviceId: "facing:environment", label: "Back camera" });
+        return videoInputs;
+    }
+
     function catalogFrom(devices) {
         var audioInputs = mapKind(devices, "audioinput");
-        var audioOutputs = mapKind(devices, "audiooutput");
-        var videoInputs = mapKind(devices, "videoinput");
-        var named = audioInputs.concat(videoInputs);
+        var audioOutputs = mergeOutputs(mapKind(devices, "audiooutput"));
+        var videoInputs = addPhoneCameras(mapKind(devices, "videoinput"));
+        var named = audioInputs.concat(videoInputs.filter(function (device) {
+            return device.deviceId.indexOf("facing:") !== 0;
+        }));
         return {
             audioInputs: audioInputs,
             audioOutputs: audioOutputs,
             videoInputs: videoInputs,
             labelsHidden: named.length > 0 && named.every(function (device) { return !device.label; }),
-            sinkSupported: typeof HTMLMediaElement !== "undefined" && !!HTMLMediaElement.prototype.setSinkId
+            sinkSupported: typeof HTMLMediaElement !== "undefined" && !!HTMLMediaElement.prototype.setSinkId,
+            canPickSpeaker: !!(navigator.mediaDevices && navigator.mediaDevices.selectAudioOutput),
+            secure: window.isSecureContext !== false,
+            handheld: isHandheld()
         };
     }
 
@@ -107,33 +166,33 @@
     }
 
     function requestAccess() {
+        if (window.isSecureContext === false)
+            return Promise.reject(new Error("Open this site with https to use the microphone and camera."));
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia)
             return Promise.reject(new Error("This browser cannot list cameras and microphones."));
 
-        function open(audio, video) {
-            return navigator.mediaDevices.getUserMedia({ audio: audio, video: video });
-        }
-
-        return open(true, true).then(function (stream) {
-            stopStream(stream);
-            return list();
-        }).catch(function (bothFailed) {
-            return Promise.all([
-                open(true, false).then(function (stream) { return stream; }).catch(function (error) { return error; }),
-                open(false, true).then(function (stream) { return stream; }).catch(function (error) { return error; })
-            ]).then(function (results) {
-                var errors = [bothFailed];
+        // Called from the tap, so this permission request still counts on iPad and Android.
+        var opening = navigator.mediaDevices.getUserMedia({ audio: true, video: true });
+        return opening.then(function (stream) {
+            return list().then(function (catalog) {
+                stopStream(stream);
+                return catalog;
+            });
+        }).catch(function (error) {
+            if (error && (error.name === "NotAllowedError" || error.name === "SecurityError"))
+                friendly(error, "Allow the microphone and camera when the device asks. The list then shows headsets and cameras.");
+            var audioTry = navigator.mediaDevices.getUserMedia({ audio: true, video: false }).then(function (stream) { return stream; }).catch(function (audioError) { return audioError; });
+            var videoTry = navigator.mediaDevices.getUserMedia({ audio: false, video: true }).then(function (stream) { return stream; }).catch(function (videoError) { return videoError; });
+            return Promise.all([audioTry, videoTry]).then(function (results) {
                 var opened = false;
                 results.forEach(function (result) {
-                    if (result instanceof MediaStream) {
+                    if (result && typeof result.getTracks === "function") {
                         opened = true;
                         stopStream(result);
-                    } else {
-                        errors.push(result);
                     }
                 });
                 if (!opened)
-                    friendly(errors[0], "Allow the microphone and camera in the browser prompt, then refresh the list.");
+                    friendly(error, "Allow the microphone and camera when the device asks. The list then shows headsets and cameras.");
                 return list();
             });
         });
@@ -142,6 +201,10 @@
     function mediaConstraint(extra, deviceId) {
         if (!extra)
             return false;
+        if (deviceId === "facing:user")
+            return { facingMode: "user" };
+        if (deviceId === "facing:environment")
+            return { facingMode: "environment" };
         var base = typeof extra === "object" ? Object.assign({}, extra) : {};
         if (deviceId) {
             base.deviceId = { ideal: deviceId };
@@ -155,17 +218,34 @@
             return Promise.reject(new Error("This browser cannot use a microphone or camera."));
         var selection = read();
         requested = requested || {};
-        return navigator.mediaDevices.getUserMedia({
+        var constraints = {
             audio: mediaConstraint(requested.audio, selection.audioInputId),
             video: mediaConstraint(requested.video, selection.videoInputId)
+        };
+        return navigator.mediaDevices.getUserMedia(constraints).catch(function (error) {
+            if (error && (error.name === "NotAllowedError" || error.name === "SecurityError"))
+                throw error;
+            return navigator.mediaDevices.getUserMedia({
+                audio: !!requested.audio,
+                video: !!requested.video
+            });
         });
     }
 
-    function applySink(element, outputId) {
-        if (!element || typeof element.setSinkId !== "function")
-            return Promise.resolve(false);
+    function applyRoute(outputId) {
         var id = outputId === undefined || outputId === null ? read().audioOutputId : String(outputId);
-        if (!id)
+        try {
+            if (navigator.audioSession && navigator.audioSession.type !== "playback")
+                navigator.audioSession.type = "playback";
+        } catch (e) { /* this phone keeps its current speaker route */ }
+        return id;
+    }
+
+    function applySink(element, outputId) {
+        var id = applyRoute(outputId);
+        if (!element || typeof element.setSinkId !== "function")
+            return Promise.resolve(!id);
+        if (!id || id.indexOf("facing:") === 0)
             return Promise.resolve(true);
         return element.setSinkId(id).then(function () { return true; }).catch(function () { return false; });
     }
@@ -179,83 +259,232 @@
         return audioContext.setSinkId(id).then(function () { return true; }).catch(function () { return false; });
     }
 
+    var beepUrl = "";
+
+    function beepWavUrl() {
+        if (beepUrl)
+            return beepUrl;
+        var rate = 8000;
+        var count = 3600;
+        var bytes = new Uint8Array(44 + count * 2);
+        var view = new DataView(bytes.buffer);
+        function text(offset, value) {
+            for (var i = 0; i < value.length; i++)
+                bytes[offset + i] = value.charCodeAt(i);
+        }
+        text(0, "RIFF");
+        view.setUint32(4, 36 + count * 2, true);
+        text(8, "WAVE");
+        text(12, "fmt ");
+        view.setUint32(16, 16, true);
+        view.setUint16(20, 1, true);
+        view.setUint16(22, 1, true);
+        view.setUint32(24, rate, true);
+        view.setUint32(28, rate * 2, true);
+        view.setUint16(32, 2, true);
+        view.setUint16(34, 16, true);
+        text(36, "data");
+        view.setUint32(40, count * 2, true);
+        for (var sample = 0; sample < count; sample++) {
+            var envelope = Math.min(1, sample / 200) * Math.min(1, (count - sample) / 400);
+            var wave = Math.sin(2 * Math.PI * 880 * sample / rate) * 0.25 * envelope;
+            view.setInt16(44 + sample * 2, wave * 32767, true);
+        }
+        beepUrl = URL.createObjectURL(new Blob([bytes], { type: "audio/wav" }));
+        return beepUrl;
+    }
+
+    function toneElement() {
+        var element = document.getElementById("mm-device-tone");
+        if (element)
+            return element;
+        element = document.createElement("audio");
+        element.id = "mm-device-tone";
+        element.setAttribute("playsinline", "true");
+        element.setAttribute("webkit-playsinline", "true");
+        element.playsInline = true;
+        element.preload = "auto";
+        element.style.cssText = "position:fixed;width:0;height:0;opacity:0;pointer-events:none;";
+        (document.body || document.documentElement).appendChild(element);
+        return element;
+    }
+
     function testSpeaker(outputId) {
-        var Ctx = window.AudioContext || window.webkitAudioContext;
-        if (!Ctx)
-            return Promise.reject(new Error("This browser cannot play a test tone."));
-        var audio = new Ctx();
-        var oscillator = audio.createOscillator();
-        var gain = audio.createGain();
-        var destination = audio.createMediaStreamDestination();
-        var element = new Audio();
-        oscillator.type = "sine";
-        oscillator.frequency.value = 880;
-        oscillator.connect(gain);
-        gain.connect(destination);
-        element.srcObject = destination.stream;
-        gain.gain.setValueAtTime(0.0001, audio.currentTime);
-        gain.gain.exponentialRampToValueAtTime(0.05, audio.currentTime + 0.04);
-        gain.gain.exponentialRampToValueAtTime(0.0001, audio.currentTime + 0.7);
-        oscillator.start();
-        oscillator.stop(audio.currentTime + 0.75);
-
         var chosen = outputId || "";
-        var unsupported = !!chosen && typeof element.setSinkId !== "function";
-        var route = !chosen || unsupported
+        applyRoute(chosen);
+        var element = toneElement();
+        element.src = beepWavUrl();
+        var routed = !chosen || typeof element.setSinkId !== "function"
             ? Promise.resolve(true)
-            : applySink(element, chosen);
-
-        return route.then(function (routed) {
-            if (chosen && !unsupported && !routed)
-                throw new Error("That speaker is not available. Plug it in and refresh the list.");
-            return element.play().then(function () {
-                return new Promise(function (resolve) { setTimeout(resolve, 800); });
-            }).then(function () { return unsupported ? "default" : "played"; });
+            : element.setSinkId(chosen).then(function () { return true; }).catch(function () { return false; });
+        var played;
+        try { played = element.play(); }
+        catch (error) { return Promise.reject(error); }
+        return Promise.all([Promise.resolve(played), routed]).then(function (results) {
+            return new Promise(function (resolve) { setTimeout(resolve, 700); }).then(function () {
+                try { element.pause(); } catch (e) { /* already quiet */ }
+                return chosen && results[1] === false ? "default" : "played";
+            });
         }).catch(function (error) {
-            friendly(error, "The speaker test did not play. Pick another speaker and try again.");
-        }).finally(function () {
-            try { oscillator.stop(); } catch (e) { /* already stopped */ }
-            try { element.pause(); } catch (e) { /* already quiet */ }
-            element.srcObject = null;
-            stopStream(destination.stream);
-            audio.close().catch(function () { });
+            friendly(error, "The speaker test did not play. Tap Test speaker again and allow sound.");
+        });
+    }
+
+    function pickSpeaker() {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.selectAudioOutput)
+            return Promise.reject(new Error("This browser cannot open a speaker list. Connect a headset in the device settings, then choose Speaker or connected headset."));
+        return navigator.mediaDevices.selectAudioOutput().then(function (device) {
+            if (!device || !device.deviceId)
+                throw new Error("No speaker was found. Connect a headset and try again.");
+            rememberOutput(device);
+            return { deviceId: device.deviceId, label: device.label || "Speaker" };
+        }).catch(function (error) {
+            if (error && typeof error.message === "string" && /^(No |This browser)/.test(error.message))
+                throw error;
+            if (error && (error.name === "AbortError" || error.name === "NotAllowedError"))
+                throw new Error("Speaker choice was cancelled.");
+            friendly(error, "No speaker was found. Connect a headset and try again.");
         });
     }
 
     var previewToken = 0;
+    var pendingCamera = null;
 
-    function startPreview(video, videoId) {
+    function videoOptions(videoId) {
+        if (videoId === "facing:environment")
+            return { facingMode: "environment" };
+        if (videoId === "facing:user")
+            return { facingMode: "user" };
+        if (videoId)
+            return { deviceId: { ideal: videoId } };
+        return true;
+    }
+
+    function armPreview(videoId) {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia)
+            return Promise.reject(new Error("This browser cannot use a camera."));
         var token = ++previewToken;
         stopStream(previewStream);
         previewStream = null;
+        var opening = navigator.mediaDevices.getUserMedia({ audio: false, video: videoOptions(videoId || "") });
+        opening.then(function (stream) {
+            if (token !== previewToken)
+                stopStream(stream);
+        }, function () { /* startPreview reports the failure */ });
+        pendingCamera = { token: token, opening: opening };
+        return opening;
+    }
+
+    function attachPreview(video, stream, token) {
+        if (!(video instanceof HTMLVideoElement)) {
+            stopStream(stream);
+            return Promise.reject(new Error("Camera preview is not ready yet. Try again."));
+        }
+        if (token !== previewToken) {
+            stopStream(stream);
+            return Promise.resolve();
+        }
+        previewStream = stream;
+        video.muted = true;
+        video.playsInline = true;
+        video.setAttribute("playsinline", "true");
+        video.setAttribute("webkit-playsinline", "true");
+        video.srcObject = stream;
+        var played;
+        try { played = video.play(); }
+        catch (error) { played = Promise.reject(error); }
+        return Promise.resolve(played).catch(function () { /* the muted preview can start on its own */ });
+    }
+
+    function startPreview(video, videoId) {
+        var armed = pendingCamera;
+        pendingCamera = null;
+        if (armed && armed.opening) {
+            return armed.opening.then(function (stream) {
+                return attachPreview(video, stream, armed.token);
+            }).catch(function (error) {
+                if (armed.token !== previewToken)
+                    return;
+                friendly(error, "The camera did not start. Allow the camera and try again.");
+            });
+        }
         if (!(video instanceof HTMLVideoElement))
             return Promise.reject(new Error("Camera preview is not ready yet. Try again."));
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia)
             return Promise.reject(new Error("This browser cannot use a camera."));
-        var videoConstraints = videoId ? { deviceId: { ideal: videoId } } : true;
-        return navigator.mediaDevices.getUserMedia({ audio: false, video: videoConstraints }).then(function (stream) {
-            if (token !== previewToken) {
-                stopStream(stream);
-                return;
-            }
-            previewStream = stream;
-            video.muted = true;
-            video.playsInline = true;
-            video.srcObject = stream;
-            return video.play();
+        var token = ++previewToken;
+        return navigator.mediaDevices.getUserMedia({ audio: false, video: videoOptions(videoId || "") }).catch(function (error) {
+            if (error && (error.name === "NotAllowedError" || error.name === "SecurityError"))
+                throw error;
+            return navigator.mediaDevices.getUserMedia({ audio: false, video: true });
+        }).then(function (stream) {
+            return attachPreview(video, stream, token);
         }).catch(function (error) {
             if (token !== previewToken)
                 return;
-            stopStream(previewStream);
-            previewStream = null;
-            friendly(error, "The camera did not start. Plug it in and refresh the list.");
+            friendly(error, "The camera did not start. Allow the camera and try again.");
         });
     }
 
     function stopPreview() {
         previewToken++;
+        pendingCamera = null;
         stopStream(previewStream);
         previewStream = null;
+        var video = document.getElementById("profile-camera-preview");
+        if (video)
+            video.srcObject = null;
+    }
+
+    var pendingRefresh = null;
+    var pendingSpeaker = null;
+    var pendingPick = null;
+
+    function selectedValue(id) {
+        var element = document.getElementById(id);
+        return element ? (element.value || "") : "";
+    }
+
+    function onMediaClick(event) {
+        var node = event.target;
+        if (!node || !node.closest)
+            return;
+        var button = node.closest("[data-mm-media]");
+        if (!button || button.disabled)
+            return;
+        var action = button.getAttribute("data-mm-media");
+        if (action === "refresh")
+            pendingRefresh = requestAccess();
+        else if (action === "speaker")
+            pendingSpeaker = testSpeaker(selectedValue("media-speaker"));
+        else if (action === "pick-speaker")
+            pendingPick = pickSpeaker();
+        else if (action === "camera") {
+            if (previewStream || pendingCamera)
+                stopPreview();
+            else
+                armPreview(selectedValue("media-camera"));
+        }
+    }
+
+    document.addEventListener("click", onMediaClick, true);
+
+    function consumeRefresh() {
+        var pending = pendingRefresh;
+        pendingRefresh = null;
+        return pending || requestAccess();
+    }
+
+    function consumeSpeakerTest(outputId) {
+        var pending = pendingSpeaker;
+        pendingSpeaker = null;
+        return pending || testSpeaker(outputId || "");
+    }
+
+    function consumePickSpeaker() {
+        var pending = pendingPick;
+        pendingPick = null;
+        return pending || pickSpeaker();
     }
 
     function watch(dotNetRef) {
@@ -282,6 +511,9 @@
         save: save,
         list: list,
         requestAccess: requestAccess,
+        consumeRefresh: consumeRefresh,
+        consumeSpeakerTest: consumeSpeakerTest,
+        consumePickSpeaker: consumePickSpeaker,
         openStream: openStream,
         applySink: applySink,
         applyContext: applyContext,
