@@ -17,16 +17,16 @@ export function frame(panel, mode, memoryKey) {
     return box;
 }
 
-export function unlayer(panel) {
-    if (panel && panel.isConnected)
-        panel.remove();
+export function unlayer() {
+    // Blazor removes the panel. Removing it here first makes the render batch call
+    // removeChild on a null parent and kills the circuit, so later clicks do nothing.
 }
 
 export function layer(panel) {
     if (!panel || !panel.isConnected)
         return;
-    if (panel.parentElement !== document.body)
-        document.body.appendChild(panel);
+    // Leave the panel where Blazor rendered it. Moving it to document.body makes the
+    // next render throw "Cannot read properties of null (reading 'removeChild')".
     if (!panel.dataset.floated) {
         panel.dataset.floated = "1";
         bringForward(panel);
