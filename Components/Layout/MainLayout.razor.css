@@ -158,6 +158,14 @@ main {
         top: 0;
     }
 
+    /* The controls window stays in the nav so Blazor can remove it. While it is open,
+       lift the nav above the page or the home chart paints through the window. */
+    .sidebar:has(.studio-float),
+    .sidebar:has(.float-panel),
+    .sidebar:has(.rx-window) {
+        z-index: 4200;
+    }
+
     .top-row {
         position: sticky;
         top: 0;
