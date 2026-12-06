@@ -362,12 +362,21 @@
             drag.tile.style.height = drag.origH + "px";
         });
 
+        function releaseCapture(node, pointerId) {
+            try {
+                if (node && node.hasPointerCapture && node.hasPointerCapture(pointerId))
+                    node.releasePointerCapture(pointerId);
+            } catch (e) { /* the dialog can close while this tile still owns the pointer */ }
+        }
+
         var finish = function (event) {
             if (!drag || event.pointerId !== drag.pointerId)
                 return;
             var current = drag;
             drag = null;
             delete board.dataset.controlsDragging;
+            releaseCapture(current.tile, event.pointerId);
+            releaseCapture(current.tile.querySelector("[data-tile-resize]"), event.pointerId);
             if (!current.moved)
                 return;
             current.tile.dataset.suppressClick = "1";

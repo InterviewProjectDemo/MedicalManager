@@ -120,10 +120,21 @@ function onPointerMove(event) {
     });
 }
 
+function releaseHeld(event) {
+    const nodes = document.querySelectorAll("[data-family-dock], [data-family-float] .family-face, .family-resize");
+    nodes.forEach((node) => {
+        try {
+            if (node.hasPointerCapture?.(event.pointerId))
+                node.releasePointerCapture(event.pointerId);
+        } catch { /* already released */ }
+    });
+}
+
 function onPointerUp(event) {
     if (event.pointerId !== activePointer)
         return;
 
+    releaseHeld(event);
     document.removeEventListener("pointermove", onPointerMove, true);
     document.removeEventListener("pointerup", onPointerUp, true);
     document.removeEventListener("pointercancel", onPointerUp, true);

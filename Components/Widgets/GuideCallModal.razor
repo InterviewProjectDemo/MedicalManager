@@ -524,6 +524,7 @@
         _connected = false;
         _placing = false;
         _armed = false;
+        await SettleInputAsync();
         await VisibleChanged.InvokeAsync(false);
     }
 
@@ -606,6 +607,17 @@
                 _voicemailArmed = true;
         }
         catch (Exception ex) when (ex is JSException or JSDisconnectedException or ObjectDisposedException)
+        {
+        }
+    }
+
+    private async Task SettleInputAsync()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("mmSettleInput");
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or ObjectDisposedException or InvalidOperationException)
         {
         }
     }

@@ -227,6 +227,7 @@
             _armed = false;
             _connected = false;
             CancelCalling();
+            await SettleInputAsync();
         }
     }
 
@@ -584,6 +585,17 @@
         }
     }
 
+    private async Task SettleInputAsync()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("mmSettleInput");
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or ObjectDisposedException or InvalidOperationException)
+        {
+        }
+    }
+
     private async Task CloseAsync()
     {
         if (_disposed)
@@ -594,6 +606,7 @@
         _connected = false;
         _armed = false;
         _callError = null;
+        await SettleInputAsync();
         if (_disposed)
             return;
 

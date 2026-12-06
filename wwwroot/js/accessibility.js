@@ -961,7 +961,7 @@
 
     function releaseFloatCapture(pointerId) {
         var released = false;
-        var nodes = document.querySelectorAll("[data-float-grip], [data-float-resize], [data-a11y-tile], [data-tile-resize], [data-a11y-tab]");
+        var nodes = document.querySelectorAll("[data-float-grip], [data-float-resize], [data-a11y-tile], [data-controls-tile], [data-tile-resize], [data-a11y-tab], button.quick-call-close, button.guide-close");
         for (var i = 0; i < nodes.length; i++) {
             try {
                 if (nodes[i].hasPointerCapture && pointerId != null && nodes[i].hasPointerCapture(pointerId)) {
@@ -976,15 +976,21 @@
     document.addEventListener("pointerdown", function (event) {
         var under = document.elementFromPoint(event.clientX, event.clientY);
         var chrome = under instanceof Element
-            ? under.closest("button.studio-float-fit, button.studio-float-close, button.studio-float-resize, button.window-fit, .window-actions button, .rx-actions button")
+            ? under.closest("button.studio-float-fit, button.studio-float-close, button.studio-float-resize, button.window-fit, button.quick-call-close, button.guide-close, button.quick-call-end, button.guide-end, .window-actions button, .rx-actions button")
             : null;
         if (chrome) {
             var captured = releaseFloatCapture(event.pointerId);
             var speaking = speechBusy();
             var retargeted = !(event.target instanceof Element) || (event.target !== chrome && !chrome.contains(event.target));
+            if (window.mmReleasePointer)
+                window.mmReleasePointer(event.pointerId);
             if (speaking) {
                 disarmSpeechResume();
-                try { window.speechSynthesis.cancel(); } catch (e) { /* the window button still runs */ }
+                if (window.mmSettleSpeech)
+                    window.mmSettleSpeech();
+                else {
+                    try { window.speechSynthesis.cancel(); } catch (e) { /* the window button still runs */ }
+                }
             }
             if (speaking || captured || retargeted) {
                 var generation = helpCall ? helpCall.generation : 0;
@@ -1011,7 +1017,11 @@
             return;
         var nextIcon = event.target instanceof Element ? event.target.closest(".dialysis-call") : null;
         var nextPhrase = nextIcon ? (nextIcon.getAttribute("data-phrase") || "") : "";
-        try { window.speechSynthesis.cancel(); } catch (e) { /* the click still goes through */ }
+        if (window.mmSettleSpeech)
+            window.mmSettleSpeech();
+        else {
+            try { window.speechSynthesis.cancel(); } catch (e) { /* the click still goes through */ }
+        }
         if (nextPhrase && nextPhrase !== helpCall.phrase) {
             if (helpCall.deviceTimer) {
                 clearTimeout(helpCall.deviceTimer);
