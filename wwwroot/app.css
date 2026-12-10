@@ -1614,6 +1614,40 @@ tr.med-prescribed > td { background: #e6e8ec; color: #3d4654; }
 }
 .med-pharmacy h2 { margin: 0 0 0.35rem; font-size: 1.05rem; color: #0f3d5c; }
 .med-pharmacy .form-control { max-width: 28rem; }
+.rx-send-modal { width: min(640px, 100%); }
+.rx-send-modal .med-update-body { max-height: min(68vh, 560px); overflow: auto; }
+.rx-choice-grid, .rx-chain-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.75rem;
+}
+.rx-choice, .rx-chain {
+    text-align: left;
+    border: 1px solid #d5dee8;
+    background: #f8fafc;
+    border-radius: 12px;
+    padding: 0.9rem 0.95rem;
+    color: #0f3d5c;
+    cursor: pointer;
+}
+.rx-choice:hover, .rx-chain:hover { border-color: #1a9b8e; background: #f3fbf8; }
+.rx-choice strong, .rx-chain strong { display: block; font-size: 1rem; }
+.rx-choice span, .rx-chain span { display: block; margin-top: 0.25rem; color: #667085; font-size: 0.84rem; line-height: 1.35; }
+.rx-choice:disabled, .rx-chain:disabled { opacity: 0.55; cursor: not-allowed; }
+.rx-route-note { margin: 0 0 0.75rem; }
+.rx-store-list { display: flex; flex-direction: column; gap: 0.45rem; margin-top: 0.85rem; }
+.rx-store {
+    display: flex;
+    gap: 0.6rem;
+    align-items: flex-start;
+    border: 1px solid #e7eef5;
+    border-radius: 10px;
+    padding: 0.55rem 0.7rem;
+    margin: 0;
+    cursor: pointer;
+}
+.rx-store span { display: flex; flex-direction: column; }
+.rx-store strong { color: #0f3d5c; }
 .visit-entry { padding: 0.75rem 0; border-bottom: 1px solid #e7eef5; }
 .visit-entry header { display: flex; justify-content: space-between; gap: 1rem; }
 .visit-entry p { margin: 0.35rem 0 0; white-space: pre-wrap; }
@@ -3426,6 +3460,7 @@ body:has(.nav-scrollable.open) {
 
     .chart-modal,
     .med-update-modal,
+    .rx-send-modal,
     .med-research-modal,
     .card-share-panel,
     .profile-photo-modal {

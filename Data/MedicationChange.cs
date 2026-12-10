@@ -46,6 +46,16 @@ public static class MedicationHistoryText
     public static string TimeChanged(string previous, string current) =>
         $"Time changed from {Show(previous)} to {Show(current)}.";
 
+    public static string PrescriptionEmailed() => "Prescription emailed.";
+
+    public static string PrescriptionElectronic(string pharmacy)
+    {
+        var place = string.IsNullOrWhiteSpace(pharmacy) ? "the pharmacy" : pharmacy.Trim();
+        if (place.Length > 160)
+            place = place[..160];
+        return $"Electronic prescription sent to {place}.";
+    }
+
     private static string Show(string? value) =>
         string.IsNullOrWhiteSpace(value) ? "Not set" : value.Trim();
 }

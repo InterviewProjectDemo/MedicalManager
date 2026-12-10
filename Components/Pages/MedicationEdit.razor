@@ -105,20 +105,37 @@
         {
             <div class="text-danger mt-3">@scheduleError</div>
         }
+        @if (OfferSend)
+        {
+            <div class="alert alert-success mt-3" role="status">Saved. Send the prescription, or return to the medication list.</div>
+        }
         <div class="form-actions">
             <button type="submit" class="btn btn-success">Save</button>
-            <a class="btn btn-outline-secondary" href="@Back">Cancel</a>
+            @if (OfferSend)
+            {
+                <button type="button" class="btn btn-success" @onclick="OpenSend">Send Prescription</button>
+            }
+            <a class="btn btn-outline-secondary" href="@Back">@(OfferSend ? "Back to medications" : "Cancel")</a>
             @if (Id is not null)
             {
                 <button type="button" class="btn btn-outline-danger ms-auto" @onclick="Delete">Delete</button>
             }
         </div>
     </EditForm>
+    @if (_sendOpen && model.Id > 0 && scope?.PatientId is not null)
+    {
+        <SendPrescriptionDialog Visible="_sendOpen"
+                                MedicationId="model.Id"
+                                PatientUserId="@scope.PatientId"
+                                DoctorUserId="@scope.CurrentUser.Id"
+                                OnClose="CloseSend" />
+    }
 }
 
 @code {
     [Parameter] public int? Id { get; set; }
     [SupplyParameterFromQuery] public string? PatientUserId { get; set; }
+    [SupplyParameterFromQuery(Name = "send")] public int? SendReady { get; set; }
     private PatientScope? scope;
     private Medication? model;
     private MedicationDays selectedDays = MedicationDays.All;
@@ -126,6 +143,10 @@
     private readonly Dictionary<MedicationTimeSlot, TimeOnly> slotTimes = MedicationScheduleRules.AllSlots.ToDictionary(slot => slot, MedicationScheduleRules.DefaultAdministerAt);
     private string? scheduleError;
     private bool _isNew;
+    private int? _readyForId;
+    private bool _sendOpen;
+    private bool OfferSend => scope?.IsDoctor == true && model is not null && model.Id > 0
+        && (_readyForId == model.Id || SendReady == model.Id);
     private string _originalDose = "";
     private string _originalTime = "";
     private string Back => CareLinks.To("medications", PatientUserId);
@@ -216,8 +237,26 @@
             model.Id,
             selected.Select(slot => (slot, slotTimes[slot])).ToList());
         await RecordHistoryAsync(newTime);
+        if (scope.IsDoctor)
+        {
+            _readyForId = model.Id;
+            _isNew = false;
+            var here = CareLinks.To($"medications/edit/{model.Id}", PatientUserId);
+            var marker = "send=" + model.Id;
+            here += (here.Contains('?') ? "&" : "?") + marker;
+            var alreadyHere = Nav.Uri.Contains(marker + "&", StringComparison.Ordinal)
+                || Nav.Uri.EndsWith(marker, StringComparison.Ordinal);
+            if (!alreadyHere)
+                Nav.NavigateTo(here, replace: true);
+            return;
+        }
+
         Nav.NavigateTo(Back);
     }
+
+    private void OpenSend() => _sendOpen = true;
+
+    private void CloseSend() => _sendOpen = false;
 
     private async Task RecordHistoryAsync(string newTime)
     {

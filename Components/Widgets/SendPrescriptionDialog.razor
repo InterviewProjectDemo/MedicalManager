@@ -1,0 +1,387 @@
+@inject PrescriptionDispatchService Dispatch
+
+@if (Visible)
+{
+    <div class="med-update-backdrop" @onclick="Close">
+        <div class="med-update-modal rx-send-modal" @onclick:stopPropagation="true" role="dialog" aria-modal="true" aria-labelledby="rx-send-title">
+            <div class="med-update-head">
+                <div>
+                    <p class="eyebrow">Prescription</p>
+                    <h3 id="rx-send-title">@Title</h3>
+                    <p>@Lead</p>
+                </div>
+                <button type="button" class="med-update-close" @onclick="Close" aria-label="Close" disabled="@_busy">&times;</button>
+            </div>
+
+            @if (_step == Step.Choose)
+            {
+                <div class="med-update-body">
+                    @if (!string.IsNullOrWhiteSpace(_block))
+                    {
+                        <div class="alert alert-warning py-2" role="status">@_block</div>
+                    }
+                    <div class="rx-choice-grid">
+                        <button type="button" class="rx-choice" @onclick="ChooseEmail" disabled="@(_busy || _emailBlocked)">
+                            <strong>Via Email</strong>
+                            <span>Send a formatted prescription to an email address.</span>
+                        </button>
+                        <button type="button" class="rx-choice" @onclick="ChooseElectronic" disabled="@(_busy || _electronicBlocked)">
+                            <strong>Send Electronically</strong>
+                            <span>Send to one CVS, Costco, Walmart, or Walgreens store.</span>
+                        </button>
+                    </div>
+                </div>
+                <div class="med-update-foot">
+                    <button type="button" class="btn btn-outline-secondary" @onclick="Close">Cancel</button>
+                </div>
+            }
+            else if (_step == Step.Email)
+            {
+                <div class="med-update-body">
+                    <label class="form-label" for="rx-email">Email the prescription to</label>
+                    <input id="rx-email" type="email" class="form-control" autocomplete="email" @bind="_email" @bind:event="oninput" />
+                    @SupplyFields
+                    @if (!string.IsNullOrWhiteSpace(_error))
+                    {
+                        <div class="alert alert-danger py-2 mt-3" role="status">@_error</div>
+                    }
+                </div>
+                <div class="med-update-foot">
+                    <button type="button" class="btn btn-outline-secondary" @onclick="BackToChoose" disabled="@_busy">Back</button>
+                    <button type="button" class="btn btn-success" @onclick="SendEmailAsync" disabled="@_busy">@(_busy ? "Sending…" : "Send")</button>
+                </div>
+            }
+            else if (_step == Step.Chain)
+            {
+                <div class="med-update-body">
+                    @if (!Dispatch.ElectronicDeliveryConfigured)
+                    {
+                        <div class="alert alert-warning py-2" role="status">
+                            No e-prescribe gateway is configured yet. You can still choose the store. Send prepares the NCPDP SCRIPT prescription and tells you when it cannot be delivered.
+                        </div>
+                    }
+                    <div class="rx-chain-grid">
+                        @foreach (var chain in PharmacyChainOption.All)
+                        {
+                            var current = chain;
+                            <button type="button" class="rx-chain" @onclick="() => PickChain(current)" disabled="@_busy">
+                                <strong>@current.Label</strong>
+                                <span>@current.NetworkName</span>
+                            </button>
+                        }
+                    </div>
+                </div>
+                <div class="med-update-foot">
+                    <button type="button" class="btn btn-outline-secondary" @onclick="BackToChoose" disabled="@_busy">Back</button>
+                </div>
+            }
+            else if (_step == Step.Store)
+            {
+                <div class="med-update-body">
+                    <p class="muted rx-route-note">@_chain?.RouteNote</p>
+                    <div class="row g-2">
+                        <div class="col-7">
+                            <label class="form-label" for="rx-city">City</label>
+                            <input id="rx-city" class="form-control" @bind="_city" @bind:event="oninput" />
+                        </div>
+                        <div class="col-5">
+                            <label class="form-label" for="rx-state">State</label>
+                            <input id="rx-state" class="form-control" maxlength="2" @bind="_state" @bind:event="oninput" />
+                        </div>
+                    </div>
+                    <button type="button" class="btn btn-outline-success btn-sm mt-2" @onclick="SearchAsync" disabled="@_busy">@(_busy && _stores.Count == 0 ? "Looking up stores…" : "Find stores")</button>
+                    @if (_stores.Count > 0)
+                    {
+                        <div class="rx-store-list" role="radiogroup" aria-label="@($"{_chain?.Label} stores")">
+                            @foreach (var store in _stores)
+                            {
+                                var current = store;
+                                <label class="rx-store">
+                                    <input type="radio" name="rx-store" checked="@(_selectedNpi == current.Npi)" @onchange="() => _selectedNpi = current.Npi" />
+                                    <span>
+                                        <strong>@current.Name</strong>
+                                        <span class="muted">@current.AddressLineFull</span>
+                                        @if (!string.IsNullOrWhiteSpace(current.Phone))
+                                        {
+                                            <span class="muted">@current.Phone</span>
+                                        }
+                                    </span>
+                                </label>
+                            }
+                        </div>
+                        <label class="form-label mt-3" for="rx-npi">Prescriber NPI</label>
+                        <input id="rx-npi" class="form-control" inputmode="numeric" maxlength="10" autocomplete="off" @bind="_npi" @bind:event="oninput" />
+                        @SupplyFields
+                    }
+                    @if (!string.IsNullOrWhiteSpace(_error))
+                    {
+                        <div class="alert alert-danger py-2 mt-3" role="status">@_error</div>
+                    }
+                </div>
+                <div class="med-update-foot">
+                    <button type="button" class="btn btn-outline-secondary" @onclick="BackToChains" disabled="@_busy">Back</button>
+                    <button type="button" class="btn btn-success" @onclick="SendElectronicAsync" disabled="@(_busy || _selectedNpi is null)">@(_busy ? "Sending…" : $"Send to {_chain?.Label}")</button>
+                </div>
+            }
+            else
+            {
+                <div class="med-update-body">
+                    <div class="alert @(_statusOk ? "alert-success" : "alert-danger") py-2" role="status">@_status</div>
+                </div>
+                <div class="med-update-foot">
+                    <button type="button" class="btn btn-success" @onclick="Close">Done</button>
+                </div>
+            }
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public bool Visible { get; set; }
+    [Parameter] public int MedicationId { get; set; }
+    [Parameter] public string? PatientUserId { get; set; }
+    [Parameter] public string? DoctorUserId { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    private enum Step { Choose, Email, Chain, Store, Result }
+
+    private Step _step = Step.Choose;
+    private bool _wasVisible;
+    private bool _busy;
+    private bool _emailBlocked;
+    private bool _electronicBlocked;
+    private string? _block;
+    private string? _error;
+    private string? _status;
+    private bool _statusOk;
+    private string _email = "";
+    private string _city = "";
+    private string _state = "";
+    private string _npi = "";
+    private int _days = 30;
+    private int _refills;
+    private bool _daw;
+    private PharmacyChainOption? _chain;
+    private List<PharmacyStore> _stores = [];
+    private string? _selectedNpi;
+
+    private string Title => _step switch
+    {
+        Step.Email => "Via Email",
+        Step.Chain => "Send Electronically",
+        Step.Store => _chain is null ? "Send Electronically" : $"Send to {_chain.Label}",
+        Step.Result => _statusOk ? "Prescription sent" : "Prescription not sent",
+        _ => "Send Prescription"
+    };
+
+    private string Lead => _step switch
+    {
+        Step.Email => "The message is a prescription with the prescriber, patient, drug, directions, quantity, and refills.",
+        Step.Chain => "Pick the pharmacy chain. The next step chooses the store.",
+        Step.Store => "A prescription goes to one store on the Surescripts network.",
+        Step.Result => "",
+        _ => "Choose how this prescription should be delivered."
+    };
+
+    private RenderFragment SupplyFields => @<div class="row g-2 mt-1">
+        <div class="col-4">
+            <label class="form-label">Days supply</label>
+            <InputNumber class="form-control" @bind-Value="_days" />
+        </div>
+        <div class="col-4">
+            <label class="form-label">Refills</label>
+            <InputNumber class="form-control" @bind-Value="_refills" />
+        </div>
+        <div class="col-4 d-flex align-items-end">
+            <label class="form-check mb-2">
+                <input type="checkbox" class="form-check-input" @bind="_daw" />
+                <span class="form-check-label">Dispense as written</span>
+            </label>
+        </div>
+    </div>;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (Visible && !_wasVisible)
+        {
+            Reset();
+            await LoadDraftAsync();
+        }
+
+        _wasVisible = Visible;
+    }
+
+    private void Reset()
+    {
+        _step = Step.Choose;
+        _busy = false;
+        _error = null;
+        _status = null;
+        _statusOk = false;
+        _email = "";
+        _days = 30;
+        _refills = 0;
+        _daw = false;
+        _chain = null;
+        _stores = [];
+        _selectedNpi = null;
+        _emailBlocked = false;
+        _electronicBlocked = false;
+        _block = null;
+    }
+
+    private async Task LoadDraftAsync()
+    {
+        if (string.IsNullOrWhiteSpace(DoctorUserId) || string.IsNullOrWhiteSpace(PatientUserId) || MedicationId <= 0)
+        {
+            _block = "The prescription could not be opened.";
+            _electronicBlocked = true;
+            return;
+        }
+
+        var draft = await Dispatch.PrepareAsync(DoctorUserId, PatientUserId, MedicationId);
+        _npi = draft.Npi;
+        _city = draft.City;
+        _state = draft.State;
+        _block = draft.ElectronicBlock;
+        var inactive = draft.ElectronicBlock?.Contains("not currently taking", StringComparison.OrdinalIgnoreCase) == true;
+        _emailBlocked = inactive;
+        _electronicBlocked = inactive;
+    }
+
+    private void ChooseEmail() => _step = Step.Email;
+
+    private void ChooseElectronic() => _step = Step.Chain;
+
+    private void BackToChoose()
+    {
+        _error = null;
+        _step = Step.Choose;
+    }
+
+    private void BackToChains()
+    {
+        _error = null;
+        _stores = [];
+        _selectedNpi = null;
+        _step = Step.Chain;
+    }
+
+    private async Task PickChain(PharmacyChainOption chain)
+    {
+        _chain = chain;
+        _stores = [];
+        _selectedNpi = null;
+        _error = null;
+        _step = Step.Store;
+        if (_city.Trim().Length >= 2 && _state.Trim().Length == 2)
+            await SearchAsync();
+    }
+
+    private async Task SearchAsync()
+    {
+        if (_chain is null || string.IsNullOrWhiteSpace(DoctorUserId))
+            return;
+
+        _busy = true;
+        _error = null;
+        _stores = [];
+        _selectedNpi = null;
+        try
+        {
+            var result = await Dispatch.SearchPharmaciesAsync(DoctorUserId, _chain.Key, _city, _state, null);
+            _stores = result.Stores.ToList();
+            _error = result.Error;
+            if (_stores.Count == 1)
+                _selectedNpi = _stores[0].Npi;
+        }
+        catch (Exception)
+        {
+            _error = "The pharmacy directory did not respond. Try again in a moment.";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task SendEmailAsync()
+    {
+        if (string.IsNullOrWhiteSpace(DoctorUserId) || string.IsNullOrWhiteSpace(PatientUserId))
+            return;
+
+        _busy = true;
+        _error = null;
+        try
+        {
+            var result = await Dispatch.SendByEmailAsync(
+                DoctorUserId, PatientUserId, MedicationId, _email, _days, _refills, _daw);
+            if (!result.Sent)
+            {
+                _error = result.Message;
+                return;
+            }
+
+            ShowResult(result);
+        }
+        catch (Exception)
+        {
+            _error = "The prescription could not be sent. Nothing was delivered.";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task SendElectronicAsync()
+    {
+        if (_chain is null || _selectedNpi is null || string.IsNullOrWhiteSpace(DoctorUserId) || string.IsNullOrWhiteSpace(PatientUserId))
+            return;
+
+        _busy = true;
+        _error = null;
+        try
+        {
+            var result = await Dispatch.SendElectronicAsync(
+                DoctorUserId,
+                PatientUserId,
+                MedicationId,
+                _chain.Key,
+                _selectedNpi,
+                _npi,
+                _days,
+                _refills,
+                _daw);
+            if (!result.Sent)
+            {
+                _error = result.Message;
+                return;
+            }
+
+            ShowResult(result);
+        }
+        catch (Exception)
+        {
+            _error = "The prescription could not be sent. Nothing was delivered.";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private void ShowResult(PrescriptionSendResult result)
+    {
+        _statusOk = result.Sent;
+        _status = result.Message;
+        _step = Step.Result;
+    }
+
+    private async Task Close()
+    {
+        if (_busy)
+            return;
+        await OnClose.InvokeAsync();
+    }
+}

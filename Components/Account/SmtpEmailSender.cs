@@ -56,7 +56,8 @@ internal sealed class SmtpEmailSender : IAppEmailSender
         string email,
         string html,
         string plainText,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? subject = null)
     {
         if (!IsConfigured)
         {
@@ -64,9 +65,13 @@ internal sealed class SmtpEmailSender : IAppEmailSender
             return false;
         }
 
+        var title = string.IsNullOrWhiteSpace(subject) ? "Medical Manager prescription" : subject.Trim();
+        if (title.Length > 120)
+            title = title[..120];
+
         try
         {
-            await SendAsync(email, "Medical Manager prescription", html, plainText, cancellationToken, quietFailure: true);
+            await SendAsync(email, title, html, plainText, cancellationToken, quietFailure: true);
             return true;
         }
         catch (Exception)

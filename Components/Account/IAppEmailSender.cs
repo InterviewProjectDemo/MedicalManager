@@ -11,7 +11,12 @@ public interface IAppEmailSender : IEmailSender<ApplicationUser>
 
     bool IsConfigured { get; }
 
-    Task<bool> TrySendPrescriptionAsync(string email, string html, string plainText, CancellationToken cancellationToken = default);
+    Task<bool> TrySendPrescriptionAsync(
+        string email,
+        string html,
+        string plainText,
+        CancellationToken cancellationToken = default,
+        string? subject = null);
 
     Task<bool> TrySendMedicalTranscriptAsync(string email, string html, string plainText, CancellationToken cancellationToken = default);
 

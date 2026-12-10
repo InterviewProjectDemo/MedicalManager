@@ -151,6 +151,28 @@ builder.Services.AddScoped<ScheduleService>();
 builder.Services.AddScoped<GrantedPatientSelection>();
 builder.Services.AddSingleton<VideoSignalBroker>();
 builder.Services.AddScoped<PrescriptionMailService>();
+builder.Services.Configure<EPrescribeOptions>(builder.Configuration.GetSection(EPrescribeOptions.SectionName));
+builder.Services.PostConfigure<EPrescribeOptions>(ePrescribe =>
+{
+    ePrescribe.GatewayUrl = FirstNonEmpty(ePrescribe.GatewayUrl, Environment.GetEnvironmentVariable("EPrescribe__GatewayUrl"));
+    ePrescribe.ApiKey = FirstNonEmpty(ePrescribe.ApiKey, Environment.GetEnvironmentVariable("EPrescribe__ApiKey"));
+    ePrescribe.SenderId = FirstNonEmpty(ePrescribe.SenderId, Environment.GetEnvironmentVariable("EPrescribe__SenderId"));
+});
+builder.Services.AddHttpClient("Nppes", client =>
+{
+    client.BaseAddress = new Uri("https://npiregistry.cms.hhs.gov/");
+    client.Timeout = TimeSpan.FromSeconds(20);
+    client.DefaultRequestHeaders.UserAgent.ParseAdd("MedicalManager/1.0");
+    client.DefaultRequestHeaders.Accept.ParseAdd("application/json");
+});
+builder.Services.AddHttpClient("EPrescribe", client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(30);
+    client.DefaultRequestHeaders.UserAgent.ParseAdd("MedicalManager/1.0");
+    client.DefaultRequestHeaders.Accept.ParseAdd("application/json");
+});
+builder.Services.AddScoped<PharmacyDirectory>();
+builder.Services.AddScoped<PrescriptionDispatchService>();
 builder.Services.AddScoped<LabEditAuthorizationService>();
 builder.Services.AddHttpClient("OpenFda", client =>
 {

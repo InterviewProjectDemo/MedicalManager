@@ -557,6 +557,155 @@ internal static class EmailTemplates
         return (html, plainText);
     }
 
+    public static (string Html, string PlainText) DoctorPrescription(DoctorPrescriptionDocument letter)
+    {
+        var purpose = string.IsNullOrWhiteSpace(letter.Purpose) ? "" : $"Purpose: {letter.Purpose}\n";
+        var notes = string.IsNullOrWhiteSpace(letter.Notes) ? "" : $"Notes: {letter.Notes}\n";
+        var plainText = $"""
+            MEDICAL MANAGER
+            Prescription {letter.RxNumber}
+            Issued {letter.Issued}
+
+            PRESCRIBER
+            {letter.PrescriberName}
+            Specialty: {letter.Specialty}
+            Clinic: {letter.ClinicAddress}
+            Phone: {letter.PrescriberPhone}
+            License: {letter.License}
+            NPI: {letter.Npi}
+
+            PATIENT
+            {letter.PatientName}
+            Address: {letter.PatientAddress}
+            Date of birth: {letter.DateOfBirth}
+            Sex: {letter.Sex}
+            Phone: {letter.PatientPhone}
+
+            PRESCRIPTION
+            {letter.DrugName}
+            Strength: {letter.Dosage}
+            Sig: {letter.Sig}
+            {purpose}{notes}Quantity: {letter.Quantity}
+            Days supply: {letter.DaysSupply}
+            Refills: {letter.Refills}
+            Start date: {letter.Started}
+            {letter.Substitution}
+
+            Electronically signed by {letter.PrescriberName} on {letter.Issued}.
+            {letter.Delivery}
+
+            This is not a controlled-substance prescription. A DEA number is not included.
+            """;
+
+        var purposeRow = OptionalRow("Purpose", letter.Purpose);
+        var notesRow = OptionalRow("Notes", letter.Notes);
+        var html = $"""
+            <!DOCTYPE html>
+            <html lang="en">
+            <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+            <body style="margin:0;padding:0;background:#e8eef5;font-family:Georgia,Times New Roman,serif;color:#1e293b;">
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#e8eef5;padding:28px 12px;">
+                <tr>
+                  <td align="center">
+                    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:680px;background:#ffffff;border:1px solid #c5d0dc;">
+                      <tr>
+                        <td style="background:#0f3d5c;padding:22px 28px;font-family:Segoe UI,Helvetica,Arial,sans-serif;">
+                          <p style="margin:0;font-size:11px;letter-spacing:.18em;font-weight:700;color:#99f6e4;">MEDICAL MANAGER</p>
+                          <p style="margin:6px 0 0;font-size:28px;line-height:1.1;font-weight:700;color:#ffffff;">Prescription</p>
+                        </td>
+                        <td align="right" style="background:#0f3d5c;padding:22px 28px;font-family:Segoe UI,Helvetica,Arial,sans-serif;color:#e2e8f0;font-size:12px;line-height:1.45;">
+                          Rx {Encode(letter.RxNumber)}<br>{Encode(letter.Issued)}
+                        </td>
+                      </tr>
+                      <tr>
+                        <td colspan="2" style="padding:8px 28px 0;font-family:Segoe UI,Helvetica,Arial,sans-serif;">
+                          <p style="margin:14px 0 0;font-size:42px;line-height:1;color:#0f3d5c;font-family:Georgia,Times New Roman,serif;">Rx</p>
+                        </td>
+                      </tr>
+                      <tr>
+                        <td colspan="2" style="padding:8px 22px 4px;">
+                          <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+                            <tr>
+                              <td valign="top" width="50%" style="width:50%;padding:6px;font-family:Segoe UI,Helvetica,Arial,sans-serif;">
+                                <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f8fafc;border:1px solid #dbe3ee;border-top:4px solid #0f3d5c;">
+                                  <tr><td style="padding:12px 14px 2px;font-size:11px;letter-spacing:.14em;font-weight:700;color:#64748b;">PRESCRIBER</td></tr>
+                                  <tr><td style="padding:0 14px 12px;">
+                                    <p style="margin:0 0 6px;font-size:16px;font-weight:700;color:#0f3d5c;">{Encode(letter.PrescriberName)}</p>
+                                    <p style="margin:0;font-size:13px;line-height:1.5;color:#334155;">
+                                      {Encode(letter.Specialty)}<br>
+                                      {Encode(letter.ClinicAddress)}<br>
+                                      {Encode(letter.PrescriberPhone)}<br>
+                                      License {Encode(letter.License)}<br>
+                                      NPI {Encode(letter.Npi)}
+                                    </p>
+                                  </td></tr>
+                                </table>
+                              </td>
+                              <td valign="top" width="50%" style="width:50%;padding:6px;font-family:Segoe UI,Helvetica,Arial,sans-serif;">
+                                <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f8fafc;border:1px solid #dbe3ee;border-top:4px solid #0d9488;">
+                                  <tr><td style="padding:12px 14px 2px;font-size:11px;letter-spacing:.14em;font-weight:700;color:#64748b;">PATIENT</td></tr>
+                                  <tr><td style="padding:0 14px 12px;">
+                                    <p style="margin:0 0 6px;font-size:16px;font-weight:700;color:#0f3d5c;">{Encode(letter.PatientName)}</p>
+                                    <p style="margin:0;font-size:13px;line-height:1.5;color:#334155;">
+                                      {Encode(letter.PatientAddress)}<br>
+                                      Born {Encode(letter.DateOfBirth)}<br>
+                                      Sex {Encode(letter.Sex)}<br>
+                                      {Encode(letter.PatientPhone)}
+                                    </p>
+                                  </td></tr>
+                                </table>
+                              </td>
+                            </tr>
+                          </table>
+                        </td>
+                      </tr>
+                      <tr>
+                        <td colspan="2" style="padding:8px 28px 18px;font-family:Segoe UI,Helvetica,Arial,sans-serif;">
+                          <p style="margin:8px 0 4px;font-size:22px;font-weight:700;color:#0f172a;">{Encode(letter.DrugName)}</p>
+                          <p style="margin:0 0 12px;font-size:15px;color:#334155;">Strength: {Encode(letter.Dosage)}</p>
+                          <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse;">
+                            {OrderRow("Sig", letter.Sig)}
+                            {purposeRow}
+                            {notesRow}
+                            {OrderRow("Quantity", letter.Quantity)}
+                            {OrderRow("Days supply", letter.DaysSupply)}
+                            {OrderRow("Refills", letter.Refills)}
+                            {OrderRow("Start date", letter.Started)}
+                            {OrderRow("Substitution", letter.Substitution)}
+                          </table>
+                          <p style="margin:16px 0 0;padding-top:12px;border-top:1px solid #e2e8f0;font-size:14px;line-height:1.5;color:#0f172a;">
+                            Electronically signed by <strong>{Encode(letter.PrescriberName)}</strong> on {Encode(letter.Issued)}.
+                          </p>
+                          <p style="margin:8px 0 0;font-size:13px;line-height:1.5;color:#334155;">{Encode(letter.Delivery)}</p>
+                        </td>
+                      </tr>
+                      <tr>
+                        <td colspan="2" style="padding:14px 28px 18px;background:#f8fafc;border-top:1px solid #e2e8f0;font-family:Segoe UI,Helvetica,Arial,sans-serif;">
+                          <p style="margin:0;font-size:12px;line-height:1.5;color:#64748b;">This is not a controlled-substance prescription. A DEA number is not included. Issued from Medical Manager for the pharmacy, the prescriber, and the patient.</p>
+                        </td>
+                      </tr>
+                    </table>
+                  </td>
+                </tr>
+              </table>
+            </body>
+            </html>
+            """;
+
+        return (html, plainText);
+    }
+
+    private static string OrderRow(string label, string value) =>
+        "<tr>"
+        + "<td style=\"padding:7px 12px 7px 0;font-size:12px;color:#64748b;white-space:nowrap;vertical-align:top;width:120px;\">"
+        + Encode(label)
+        + "</td><td style=\"padding:7px 0;font-size:15px;line-height:1.45;color:#0f172a;\">"
+        + Encode(value)
+        + "</td></tr>";
+
+    private static string OptionalRow(string label, string value) =>
+        string.IsNullOrWhiteSpace(value) ? "" : OrderRow(label, value);
+
     private static string Encode(string? value) =>
         WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(value) ? "—" : value.Trim());
 }

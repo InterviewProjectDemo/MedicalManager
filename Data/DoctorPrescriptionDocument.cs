@@ -1,0 +1,27 @@
+namespace MedicalManager.Data;
+
+public sealed record DoctorPrescriptionDocument(
+    string RxNumber,
+    string Issued,
+    string PrescriberName,
+    string Specialty,
+    string ClinicAddress,
+    string PrescriberPhone,
+    string License,
+    string Npi,
+    string PatientName,
+    string PatientAddress,
+    string DateOfBirth,
+    string Sex,
+    string PatientPhone,
+    string DrugName,
+    string Dosage,
+    string Sig,
+    string Purpose,
+    string Quantity,
+    string DaysSupply,
+    string Refills,
+    string Started,
+    string Notes,
+    string Substitution,
+    string Delivery);

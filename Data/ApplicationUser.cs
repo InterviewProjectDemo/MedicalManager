@@ -21,6 +21,9 @@ public class ApplicationUser : IdentityUser
     /// <summary>State license number. Empty for patients.</summary>
     public string? LicenseNumber { get; set; }
 
+    /// <summary>National Provider Identifier. Empty until the doctor sends a prescription.</summary>
+    public string? Npi { get; set; }
+
     public string DisplayName =>
         string.IsNullOrWhiteSpace(FullName) ? Email ?? "Patient" : FullName;
 
