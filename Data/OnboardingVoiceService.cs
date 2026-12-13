@@ -56,9 +56,9 @@ public sealed class OnboardingVoiceService(IMemoryCache cache, ILogger<Onboardin
         if (cache.TryGetValue(key, out byte[]? cached) && cached is { Length: > 0 })
             return cached;
 
-        byte[]? audio = null;
-        if (conversation)
-            audio = await TryPollyAsync(spoken, cancellationToken);
+        // Ruth is the woman in the guide pictures: a generative human voice, the same one phone reminders use.
+        // The browser's built-in reader is male and mechanical, so it is never a substitute.
+        var audio = await TryPollyAsync(spoken, cancellationToken);
 
         if (audio is not { Length: > 200 })
         {
@@ -149,7 +149,7 @@ public sealed class OnboardingVoiceService(IMemoryCache cache, ILogger<Onboardin
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
-            logger.LogDebug(ex, "Neural voice attempt failed.");
+            logger.LogWarning(ex, "Jenny voice attempt failed.");
             return null;
         }
     }

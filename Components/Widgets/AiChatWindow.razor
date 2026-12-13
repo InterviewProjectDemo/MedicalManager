@@ -1,0 +1,684 @@
+@implements IAsyncDisposable
+@using System.Globalization
+@using System.Text.Encodings.Web
+@using System.Text.Json
+@inject IJSRuntime JS
+
+@if (Visible)
+{
+    <StudioFloat Visible="true" VisibleChanged="HandleClose" Title="AI Chatbot" Place="chat" MemoryKey="ai-chat">
+        <div @ref="_root" class="ai-chat">
+            <div data-ai-topics hidden>@TopicsJson</div>
+            <div class="ai-main">
+                <section class="ai-stage" aria-label="Video answer">
+                    @if (Active is null)
+                    {
+                        <figure class="ai-poster">
+                            <img src="/images/onboarding-presenter-talking.jpg" alt="A guide waiting to answer with a short video." />
+                            <figcaption>
+                                <h3>AI Chatbot assistance</h3>
+                                <p>Ask a question, or choose a How to topic. The answer walks you through it: the picture or menu you click, then the window, then each field as you would fill it in. Tap a step, Back, or Next to move. Pause, resume, speed, and sound control the voice.</p>
+                                <p>This is a practice view of Medical Manager. It does not save what you see, and it does not give medical advice.</p>
+                            </figcaption>
+                        </figure>
+                    }
+                    else
+                    {
+                        <div class="ai-video">
+                            @if (Active.Steps.Length > 0 && Beat is { } beat)
+                            {
+                                <div class="ai-frame is-flow">
+                                    <div class="ai-flow">
+                                        <p class="ai-practice">Practice view. Nothing here is saved.</p>
+                                        @if (beat.Kind == "home")
+                                        {
+                                            <div class="ai-home" aria-label="Home pictures">
+                                                @foreach (var tile in AiChatGuides.HomeTiles)
+                                                {
+                                                    var aimed = string.Equals(tile.Label, beat.Target, StringComparison.OrdinalIgnoreCase);
+                                                    <button type="button" class="ai-tile @(aimed ? "is-target" : null)" @attributes="Jump(aimed, tile.TopicId)">
+                                                        <strong>@tile.Label</strong>
+                                                        <small>@tile.Hint</small>
+                                                        @if (aimed)
+                                                        {
+                                                            <em>Click</em>
+                                                        }
+                                                    </button>
+                                                }
+                                            </div>
+                                        }
+                                        else if (beat.Kind == "menu")
+                                        {
+                                            <div class="ai-menu" aria-label="Left menu">
+                                                <p class="ai-kicker">Left menu</p>
+                                                @foreach (var tile in AiChatGuides.MenuTiles)
+                                                {
+                                                    var aimed = string.Equals(tile.Label, beat.Target, StringComparison.OrdinalIgnoreCase);
+                                                    <button type="button" class="ai-menu-item @(aimed ? "is-target" : null)" @attributes="Jump(aimed, tile.TopicId)">
+                                                        <strong>@tile.Label</strong>
+                                                        @if (aimed)
+                                                        {
+                                                            <em>Click</em>
+                                                        }
+                                                    </button>
+                                                }
+                                            </div>
+                                        }
+                                        else if (beat.Kind == "open")
+                                        {
+                                            <div class="ai-window">
+                                                <header>
+                                                    <p class="ai-kicker">@beat.Title</p>
+                                                </header>
+                                                @if ((beat.Fields ?? []).Length > 0)
+                                                {
+                                                    <div class="ai-chips">
+                                                        @foreach (var chip in beat.Fields!)
+                                                        {
+                                                            <span class="@(chip.On ? "is-on" : null)">@chip.Label</span>
+                                                        }
+                                                    </div>
+                                                }
+                                                <button type="button" class="ai-action is-target" @attributes="Advance()">
+                                                    @beat.Target
+                                                    <em>Click</em>
+                                                </button>
+                                            </div>
+                                        }
+                                        else if (beat.Kind == "form")
+                                        {
+                                            <div class="ai-window">
+                                                <header>
+                                                    <p class="ai-kicker">@beat.Title</p>
+                                                    <span>@FieldMark(beat)</span>
+                                                </header>
+                                                <div class="ai-fields">
+                                                    @foreach (var field in VisibleFields(beat))
+                                                    {
+                                                        <button type="button" class="ai-field @(field.On ? "is-on" : null)" data-ai-go="@FieldStep(field.Label, field.On)">
+                                                            <span>@field.Label</span>
+                                                            <strong>@(string.IsNullOrEmpty(field.Value) ? "\u00a0" : field.Value)</strong>
+                                                        </button>
+                                                    }
+                                                </div>
+                                            </div>
+                                        }
+                                        else if (beat.Kind == "board")
+                                        {
+                                            <div class="ai-window">
+                                                <header>
+                                                    <p class="ai-kicker">@beat.Title</p>
+                                                </header>
+                                                <div class="ai-board">
+                                                    @foreach (var field in beat.Fields ?? [])
+                                                    {
+                                                        <button type="button" class="ai-action @(field.On ? "is-target" : null)" data-ai-go="@FieldStep(field.Label, field.On)">
+                                                            <span>@field.Label</span>
+                                                            @if (!string.IsNullOrEmpty(field.Value))
+                                                            {
+                                                                <small>@field.Value</small>
+                                                            }
+                                                            @if (field.On)
+                                                            {
+                                                                <em>Click</em>
+                                                            }
+                                                        </button>
+                                                    }
+                                                </div>
+                                            </div>
+                                        }
+                                        else if (beat.Kind == "chart")
+                                        {
+                                            <div class="ai-window ai-chart">
+                                                <header>
+                                                    <p class="ai-kicker">Graph</p>
+                                                </header>
+                                                <div class="ai-chart-tools">
+                                                    @foreach (var name in new[] { "Line", "Bar", "Daily", "Monthly", "Print" })
+                                                    {
+                                                        var chartName = name;
+                                                        var on = string.Equals(beat.Target, chartName, StringComparison.OrdinalIgnoreCase)
+                                                            || (beat.Target is "Daily" or "Monthly" && chartName is "Daily" or "Monthly")
+                                                            || (beat.Target == "Range" && chartName == "Line");
+                                                        <button type="button" class="@(on ? "is-target" : null)" data-ai-go="@ChartGo(chartName)">@chartName</button>
+                                                    }
+                                                </div>
+                                                <div class="ai-plot @(beat.Target == "Bar" ? "is-bar" : null) @(beat.Target == "Range" ? "is-alert" : null)" aria-hidden="true">
+                                                    <span></span><span></span><span></span><span></span><span></span>
+                                                </div>
+                                                <div class="ai-stats">
+                                                    <span class="@(beat.Target == "Range" ? "is-on" : null)">High</span>
+                                                    <span>Low</span>
+                                                    <span>Average</span>
+                                                </div>
+                                            </div>
+                                        }
+                                        else if (beat.Kind == "move")
+                                        {
+                                            <div class="ai-window">
+                                                <header>
+                                                    <p class="ai-kicker">@beat.Title</p>
+                                                </header>
+                                                <div class="ai-logo" aria-hidden="true">Logo<span></span></div>
+                                                <p class="ai-logo-caption">@beat.Target</p>
+                                            </div>
+                                        }
+                                        else if (beat.Kind == "note")
+                                        {
+                                            <div class="ai-window ai-note-card">
+                                                <p class="ai-kicker">@beat.Title</p>
+                                                <strong>@beat.Target</strong>
+                                            </div>
+                                        }
+                                        else
+                                        {
+                                            <div class="ai-window ai-saved">
+                                                <span class="ai-check" aria-hidden="true">✓</span>
+                                                <strong>@beat.Title</strong>
+                                                <p>@beat.Target</p>
+                                            </div>
+                                        }
+                                    </div>
+                                    <div class="ai-presenter @(_phase == "playing" ? "is-speaking" : null)" data-ai-presenter style="@VisemeStyle">
+                                        @for (var i = 0; i < 6; i++)
+                                        {
+                                            <img src="@($"/images/onboarding-presenter-{i}.jpg")" alt="@(i == 0 ? "Guide speaking the answer" : "")" style="@($"--i:{i}")" />
+                                        }
+                                    </div>
+                                    @if (_phase == "loading")
+                                    {
+                                        <p class="ai-preparing">Preparing her voice…</p>
+                                    }
+                                </div>
+                                <div class="ai-steps">
+                                    <button type="button" data-ai-go="@(_step - 1)" disabled="@(_step <= 0)">Back</button>
+                                    <div class="ai-step-rail">
+                                        @for (var i = 0; i < Active.Steps.Length; i++)
+                                        {
+                                            var index = i;
+                                            <button type="button" data-ai-go="@index" class="@(index == _step ? "is-on" : null)" aria-current="@(index == _step ? "step" : "false")">@Active.Steps[index].Label</button>
+                                        }
+                                    </div>
+                                    <button type="button" data-ai-go="@(_step + 1)" disabled="@(!HasNext)">Next</button>
+                                </div>
+                                <h3 class="ai-video-title">@Active.Title</h3>
+                                <p class="ai-caption">@beat.Cue</p>
+                            }
+                            else
+                            {
+                                <div class="ai-frame">
+                                    <img class="ai-scene" src="@Active.Image" alt="" />
+                                    <div class="ai-presenter @(_phase == "playing" ? "is-speaking" : null)" data-ai-presenter style="@VisemeStyle">
+                                        @for (var i = 0; i < 6; i++)
+                                        {
+                                            <img src="@($"/images/onboarding-presenter-{i}.jpg")" alt="@(i == 0 ? "Guide speaking the answer" : "")" style="@($"--i:{i}")" />
+                                        }
+                                    </div>
+                                    @if (_phase == "loading")
+                                    {
+                                        <p class="ai-preparing">Preparing her voice…</p>
+                                    }
+                                </div>
+                                <h3 class="ai-video-title">@Active.Title</h3>
+                                <p class="ai-caption">@Active.Narration</p>
+                            }
+                        </div>
+                    }
+
+                    <div class="ai-controls" aria-label="Video controls">
+                        <div class="ai-transport">
+                            <button type="button" data-ai-act="pause" disabled="@(!CanPause)">Pause</button>
+                            <button type="button" data-ai-act="resume" disabled="@(!CanResume)">Resume</button>
+                            <label>
+                                Speed
+                                <select data-ai-speed aria-label="Video speed" disabled="@(!HasClip)">
+                                    @foreach (var option in Speeds)
+                                    {
+                                        <option value="@option.ToString(CultureInfo.InvariantCulture)" selected="@SameRate(option)">@option.ToString("0.##", CultureInfo.InvariantCulture)×</option>
+                                    }
+                                </select>
+                            </label>
+                            <button type="button" data-ai-act="mute" aria-pressed="@(_muted ? "true" : "false")" disabled="@(!HasClip)">@(_muted ? "Sound off" : "Sound")</button>
+                            <label class="ai-sound">
+                                Sound
+                                <input data-ai-sound
+                                       type="range"
+                                       min="0"
+                                       max="1"
+                                       step="0.05"
+                                       value="@_volume.ToString("0.##", CultureInfo.InvariantCulture)"
+                                       aria-valuemin="0"
+                                       aria-valuemax="1"
+                                       aria-valuenow="@_volume.ToString("0.##", CultureInfo.InvariantCulture)"
+                                       disabled="@(!HasClip)" />
+                            </label>
+                            <span class="ai-time" data-ai-time>@Clock(_current) / @Clock(_duration)</span>
+                        </div>
+                        <div class="ai-progress"
+                             role="progressbar"
+                             aria-valuemin="0"
+                             aria-valuemax="100"
+                             aria-valuenow="@Progress"
+                             aria-label="Video progress">
+                            <span data-ai-progress style="@($"width:{Progress}%")"></span>
+                        </div>
+                    </div>
+                </section>
+
+                <aside class="ai-feed" aria-label="Videos">
+                    <h3>Videos</h3>
+                    @if (_clips.Count == 0)
+                    {
+                        <p class="ai-feed-empty">Videos you ask for are posted here. Each one keeps its picture, voice, and playback controls.</p>
+                    }
+                    else
+                    {
+                        <ul>
+                            @foreach (var clip in _clips)
+                            {
+                                <li @key="clip.Id">
+                                    <button type="button"
+                                            data-ai-act="clip"
+                                            data-ai-clip="@clip.Id"
+                                            class="@(clip.Id == Active?.Id ? "is-current" : null)"
+                                            aria-current="@(clip.Id == Active?.Id ? "true" : "false")">
+                                        <img src="@clip.Image" alt="" />
+                                        <span>
+                                            <strong>@clip.Title</strong>
+                                            <small>@clip.PostedAt.ToString("h:mm tt")</small>
+                                        </span>
+                                    </button>
+                                </li>
+                            }
+                        </ul>
+                    }
+                </aside>
+            </div>
+
+            <form class="ai-composer" @onsubmit:preventDefault="true">
+                <label class="ai-how">
+                    <span>How to</span>
+                    <select data-ai-how aria-label="How to topics">
+                        <option value="">Choose a topic</option>
+                        @foreach (var topic in AiChatGuides.Topics)
+                        {
+                            <option value="@topic.Id">@topic.Title</option>
+                        }
+                    </select>
+                </label>
+                <div class="ai-ask">
+                    <label class="visually-hidden" for="ai-question">Question</label>
+                    <input id="ai-question"
+                           data-ai-input
+                           type="text"
+                           maxlength="400"
+                           placeholder="Ask a question"
+                           autocomplete="off" />
+                    <button type="button" data-ai-act="voice" aria-pressed="@(_listening ? "true" : "false")">@(_listening ? "Listening…" : "Voice")</button>
+                    <button type="button" data-ai-act="ask">Ask</button>
+                </div>
+                @if (!string.IsNullOrWhiteSpace(_status))
+                {
+                    <p class="ai-status" role="status">@_status</p>
+                }
+            </form>
+        </div>
+    </StudioFloat>
+}
+
+@code {
+    private static readonly double[] Speeds = [0.75, 1, 1.25, 1.5, 2];
+
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        Encoder = JavaScriptEncoder.Default,
+        PropertyNameCaseInsensitive = true
+    };
+
+    [Parameter] public bool Visible { get; set; }
+    [Parameter] public EventCallback<bool> VisibleChanged { get; set; }
+
+    private readonly List<ChatClip> _clips = [];
+    private ElementReference _root;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<AiChatWindow>? _self;
+    private bool _hookedOpen;
+    private string? _activeId;
+    private int _step;
+    private string _phase = "idle";
+    private string _status = "";
+    private bool _listening;
+    private bool _muted;
+    private double _volume = 1;
+    private double _rate = 1;
+    private double _current;
+    private double _duration;
+
+    private ChatClip? Active => _clips.FirstOrDefault(clip => clip.Id == _activeId);
+    private bool HasClip => Active is not null;
+    private bool CanPause => _phase == "playing";
+    private bool CanResume => HasClip && _phase is "paused" or "ended";
+    private int Progress => _duration > 0 ? (int)Math.Clamp(_current / _duration * 100, 0, 100) : 0;
+    private string VisemeStyle => FormattableString.Invariant($"--viseme:{(0.9 / Math.Max(_rate, 0.5)):0.00}s");
+    private int StepCount => Active?.Steps.Length ?? 0;
+    private bool HasNext => _step + 1 < StepCount;
+    private int NextIndex => HasNext ? _step + 1 : _step;
+    private AiChatGuides.Step? Beat
+    {
+        get
+        {
+            var steps = Active?.Steps;
+            if (steps is null || steps.Length == 0)
+                return null;
+            return steps[Math.Clamp(_step, 0, steps.Length - 1)];
+        }
+    }
+    private string TopicsJson => JsonSerializer.Serialize(AiChatGuides.Topics.Select(topic => new
+    {
+        id = topic.Id,
+        title = topic.Title,
+        narration = topic.Narration,
+        image = topic.Image,
+        keywords = topic.Keywords,
+        steps = topic.Steps.Select(step => new
+        {
+            kind = step.Kind,
+            label = step.Label,
+            cue = step.Cue,
+            title = step.Title,
+            target = step.Target,
+            fields = (step.Fields ?? []).Select(item => new { label = item.Label, value = item.Value, on = item.On })
+        })
+    }), JsonOptions);
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (Visible == _hookedOpen)
+            return;
+
+        _hookedOpen = Visible;
+        if (!Visible)
+            await QuietAsync();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!Visible)
+            return;
+
+        try
+        {
+            _module ??= await JS.InvokeAsync<IJSObjectReference>("import", "./Components/Widgets/AiChatWindow.razor.js");
+            _self ??= DotNetObjectReference.Create(this);
+            await _module.InvokeVoidAsync("attach", _root, _self);
+            await _module.InvokeVoidAsync("focusStep");
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or ObjectDisposedException)
+        {
+        }
+    }
+
+    [JSInvokable]
+    public Task Posted(string id, string title, string narration, string image, string stepsJson)
+    {
+        var clip = new ChatClip
+        {
+            Id = string.IsNullOrWhiteSpace(id) ? Guid.NewGuid().ToString("N") : id.Trim(),
+            Title = Cap(title, 80, "Your question"),
+            Narration = Cap(narration, AiChatGuides.MaxSpeech, ""),
+            Image = SafeImage(image),
+            Steps = ParseSteps(stepsJson)
+        };
+        _clips.Insert(0, clip);
+        _activeId = clip.Id;
+        _step = 0;
+        _phase = "loading";
+        _current = 0;
+        _duration = 0;
+        _status = "";
+        _listening = false;
+        return InvokeAsync(StateHasChanged);
+    }
+
+    [JSInvokable]
+    public Task Shown(string id)
+    {
+        if (_clips.Any(clip => clip.Id == id))
+        {
+            _activeId = id;
+            _step = 0;
+            _phase = "loading";
+            _current = 0;
+            _status = "";
+        }
+        return InvokeAsync(StateHasChanged);
+    }
+
+    [JSInvokable]
+    public Task OnStep(int index)
+    {
+        if (StepCount == 0)
+            return Task.CompletedTask;
+        var next = Math.Clamp(index, 0, StepCount - 1);
+        if (next == _step)
+            return Task.CompletedTask;
+        _step = next;
+        return InvokeAsync(StateHasChanged);
+    }
+
+    [JSInvokable]
+    public Task OnPlayback(string state, double current, double duration)
+    {
+        _phase = state switch
+        {
+            "loading" or "playing" or "paused" or "ended" or "error" => state,
+            _ => _phase
+        };
+        if (current >= 0) _current = current;
+        if (duration > 0) _duration = duration;
+        if (_phase == "ended" && _duration > 0) _current = _duration;
+        if (_phase == "error")
+            _status = "The guide's voice could not play. The answer is written under the walkthrough.";
+        return InvokeAsync(StateHasChanged);
+    }
+
+    [JSInvokable]
+    public Task OnSetting(double rate, double volume, bool muted)
+    {
+        _rate = rate > 0 ? rate : 1;
+        _volume = Math.Clamp(volume, 0, 1);
+        _muted = muted || _volume == 0;
+        return InvokeAsync(StateHasChanged);
+    }
+
+    [JSInvokable]
+    public Task OnVoiceState(bool listening)
+    {
+        _listening = listening;
+        if (listening)
+            _status = "Listening… speak your question.";
+        else if (_status.StartsWith("Listening", StringComparison.Ordinal))
+            _status = "";
+        return InvokeAsync(StateHasChanged);
+    }
+
+    [JSInvokable]
+    public Task OnVoiceError(string message)
+    {
+        _listening = false;
+        _status = string.IsNullOrWhiteSpace(message)
+            ? "Voice is not available. Type your question instead."
+            : message.Trim();
+        return InvokeAsync(StateHasChanged);
+    }
+
+    [JSInvokable]
+    public Task OnStatus(string message)
+    {
+        _status = message ?? "";
+        return InvokeAsync(StateHasChanged);
+    }
+
+    private bool SameRate(double option) => Math.Abs(_rate - option) < 0.01;
+
+    private Dictionary<string, object> Jump(bool aimed, string topicId)
+    {
+        var attrs = new Dictionary<string, object>();
+        if (aimed && HasNext)
+            attrs["data-ai-go"] = NextIndex.ToString(CultureInfo.InvariantCulture);
+        else if (!aimed && !string.IsNullOrWhiteSpace(topicId))
+            attrs["data-ai-topic"] = topicId;
+        return attrs;
+    }
+
+    private Dictionary<string, object> Advance()
+    {
+        var attrs = new Dictionary<string, object>();
+        if (HasNext)
+            attrs["data-ai-go"] = NextIndex.ToString(CultureInfo.InvariantCulture);
+        return attrs;
+    }
+
+    private AiChatGuides.Field[] VisibleFields(AiChatGuides.Step step)
+    {
+        var fields = step.Fields ?? [];
+        if (fields.Length <= 4)
+            return fields;
+        var on = Array.FindIndex(fields, field => field.On);
+        if (on < 0)
+            on = 0;
+        var start = Math.Clamp(on - 1, 0, fields.Length - 4);
+        return fields.Skip(start).Take(4).ToArray();
+    }
+
+    private string FieldMark(AiChatGuides.Step step)
+    {
+        var fields = step.Fields ?? [];
+        var on = Array.FindIndex(fields, field => field.On);
+        if (on < 0 || fields.Length == 0)
+            return "";
+        return $"{on + 1} of {fields.Length}";
+    }
+
+    private int FieldStep(string label, bool current)
+    {
+        if (current && HasNext)
+            return _step + 1;
+        var steps = Active?.Steps ?? [];
+        for (var i = 0; i < steps.Length; i++)
+        {
+            if ((steps[i].Fields ?? []).Any(field => field.On && string.Equals(field.Label, label, StringComparison.Ordinal)))
+                return i;
+        }
+        return _step;
+    }
+
+    private int ChartGo(string name)
+    {
+        var steps = Active?.Steps ?? [];
+        var current = Beat?.Target ?? "";
+        var named = name is "Daily" or "Monthly" ? current is "Daily" or "Monthly" : string.Equals(current, name, StringComparison.OrdinalIgnoreCase);
+        if (current == "Range" && name == "Line")
+            named = true;
+        if (named && HasNext)
+            return _step + 1;
+        for (var i = 0; i < steps.Length; i++)
+        {
+            var target = steps[i].Target;
+            if (string.Equals(target, name, StringComparison.OrdinalIgnoreCase))
+                return i;
+            if (name is "Daily" or "Monthly" && target is "Daily" or "Monthly")
+                return i;
+            if (name == "Line" && target == "Range")
+                return i;
+        }
+        return _step;
+    }
+
+    private static AiChatGuides.Step[] ParseSteps(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+            return [];
+        try
+        {
+            return JsonSerializer.Deserialize<AiChatGuides.Step[]>(json, JsonOptions) ?? [];
+        }
+        catch (JsonException)
+        {
+            return [];
+        }
+    }
+
+    private async Task HandleClose(bool visible)
+    {
+        if (!visible)
+            await QuietAsync();
+        await VisibleChanged.InvokeAsync(visible);
+    }
+
+    private async Task QuietAsync()
+    {
+        _listening = false;
+        if (_phase == "playing")
+            _phase = "paused";
+        if (_module is null)
+            return;
+
+        try
+        {
+            await _module.InvokeVoidAsync("stop");
+            await _module.InvokeVoidAsync("detach");
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or ObjectDisposedException)
+        {
+        }
+    }
+
+    private static string Cap(string? value, int max, string fallback)
+    {
+        var text = (value ?? "").Trim();
+        if (text.Length == 0) return fallback;
+        return text.Length <= max ? text : text[..max].TrimEnd();
+    }
+
+    private static string SafeImage(string? image)
+    {
+        var path = (image ?? "").Trim();
+        if (path.StartsWith("/studio/", StringComparison.Ordinal) || path.StartsWith("/images/", StringComparison.Ordinal))
+            return path;
+        return "/studio/studio-home.jpg";
+    }
+
+    private static string Clock(double seconds)
+    {
+        if (double.IsNaN(seconds) || seconds < 0) seconds = 0;
+        var total = (int)Math.Floor(seconds);
+        return $"{total / 60}:{total % 60:00}";
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await QuietAsync();
+        _self?.Dispose();
+        if (_module is not null)
+        {
+            try
+            {
+                await _module.DisposeAsync();
+            }
+            catch (Exception ex) when (ex is JSException or JSDisconnectedException or ObjectDisposedException)
+            {
+            }
+        }
+    }
+
+    private sealed class ChatClip
+    {
+        public string Id { get; init; } = "";
+        public string Title { get; init; } = "";
+        public string Narration { get; init; } = "";
+        public string Image { get; init; } = "";
+        public AiChatGuides.Step[] Steps { get; init; } = [];
+        public DateTime PostedAt { get; init; } = DateTime.Now;
+    }
+}

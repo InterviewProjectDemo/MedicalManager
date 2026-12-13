@@ -323,6 +323,19 @@ article.content > .home-mark {
     background: #0f3d5c;
 }
 
+.studio-nav-chat-orb {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: radial-gradient(circle at 32% 28%, #7ee0f2, #0e7490 58%, #0b4f63);
+}
+
+.studio-nav-chat-orb svg {
+    width: 62%;
+    height: 62%;
+    display: block;
+}
+
 .studio-nav-icon-orb .bi {
     display: block;
     width: 46%;
@@ -810,9 +823,17 @@ article.content > .home-mark {
     height: min(74vh, 680px);
 }
 
+.studio-float.place-chat {
+    top: 4.2rem;
+    left: 16.4rem;
+    width: min(980px, calc(100vw - 17.8rem));
+    height: min(86vh, 820px);
+}
+
 @media (max-width: 800px) {
     .studio-float.place-controls,
-    .studio-float.place-controls-config {
+    .studio-float.place-controls-config,
+    .studio-float.place-chat {
         top: 4.2rem;
         left: 0.6rem;
         width: calc(100vw - 1.2rem);
@@ -854,7 +875,8 @@ article.content > .home-mark {
 }
 
 .studio-float-body:has(.a11y-window),
-.studio-float-body:has(.controls-window) {
+.studio-float-body:has(.controls-window),
+.studio-float-body:has(.ai-chat) {
     display: flex;
     flex-direction: column;
     overflow: hidden;

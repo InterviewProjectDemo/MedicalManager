@@ -361,11 +361,13 @@ app.MapPost("/onboarding-speech", async (
     OnboardingVoiceService voice,
     CancellationToken cancellationToken) =>
 {
-    var audio = await voice.SynthesizeAsync(request.Text, cancellationToken);
+    var audio = request.Conversation
+        ? await voice.SynthesizeConversationAsync(request.Text, cancellationToken)
+        : await voice.SynthesizeAsync(request.Text, cancellationToken);
     return audio is null
         ? Results.StatusCode(StatusCodes.Status503ServiceUnavailable)
         : Results.File(audio, "audio/mpeg");
-}).RequireAuthorization().DisableAntiforgery();
+}).AllowAnonymous().DisableAntiforgery();
 
 app.MapPost("/voice/family", async (HttpRequest request, FamilyVoiceCallService voice) =>
 {

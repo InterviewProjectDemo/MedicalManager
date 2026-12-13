@@ -65,6 +65,39 @@
     var helpGeneration = 0;
     var helpToken = 0;
 
+    function humanGuideClip(text) {
+        return fetch("/onboarding-speech", {
+            method: "POST",
+            credentials: "same-origin",
+            headers: {
+                "Content-Type": "application/json",
+                "Accept": "audio/mpeg"
+            },
+            body: JSON.stringify({ text: String(text || ""), conversation: true })
+        }).then(function (response) {
+            var type = response.headers.get("content-type") || "";
+            if (!response.ok || type.indexOf("audio") < 0)
+                return null;
+            return response.blob();
+        }).then(function (blob) {
+            return blob && blob.size > 200 ? blob : null;
+        });
+    }
+
+    function startGuideVoice(phrase) {
+        if (doctorView() || !phrase)
+            return false;
+        publishHelp(String(phrase));
+        humanGuideClip(phrase).then(function (blob) {
+            if (!blob)
+                return;
+            if (helpCall && !helpCall.stopped && helpCall.phrase === String(phrase) && helpCall.usingVoice && !helpCall.guideVoice)
+                return;
+            beginVoiceLoop(phrase, blob, true);
+        }).catch(function () { });
+        return true;
+    }
+
     function watchHelp() {
         if (!helpCall || helpCall.stopped)
             return;
@@ -261,7 +294,7 @@
         return !!(helpCall && !helpCall.stopped && helpCall.usingVoice && !helpCall.waiting && helpCall.phrase === String(phrase));
     }
 
-    function beginVoiceLoop(phrase, blob) {
+    function beginVoiceLoop(phrase, blob, guideVoice) {
         var generation = ++helpGeneration;
         stopDeviceVoice();
         if (helpCall && helpCall.player)
@@ -273,6 +306,7 @@
             quietSince: 0,
             generation: generation,
             usingVoice: true,
+            guideVoice: guideVoice === true,
             between: false,
             waiting: false
         };
@@ -281,7 +315,8 @@
             if (!helpCall || helpCall.generation !== generation)
                 return false;
             if (!played) {
-                beginDevicePhrase(phrase);
+                if (!guideVoice)
+                    startGuideVoice(phrase);
                 return false;
             }
             document.dispatchEvent(new CustomEvent("mm-own-voice"));
@@ -302,7 +337,7 @@
         }
         if (helpCall && !helpCall.stopped && helpCall.deviceVoice && helpCall.phrase === String(phrase))
             return true;
-        return beginDevicePhrase(phrase);
+        return startGuideVoice(phrase);
     }
 
     async function startHelpCall(phrase) {
@@ -325,7 +360,7 @@
             return false;
         if (!ready) {
             if (!deviceAlready)
-                beginDevicePhrase(phrase);
+                startGuideVoice(phrase);
             return false;
         }
         if (window.mmVoice.cachedPhrase) {
@@ -340,7 +375,7 @@
         if (abandoned())
             return false;
         if (!deviceAlready)
-            beginDevicePhrase(phrase);
+            startGuideVoice(phrase);
         if (abandoned())
             return false;
         if (!helpCall || helpCall.phrase !== String(phrase)) {
@@ -358,22 +393,29 @@
             helpWatch = setInterval(watchHelp, 1000);
         var heard = helpCall.generation;
         window.mmVoice.speakPhrase(phrase).then(function (blob) {
-            if (abandoned() || !blob || !helpCall || helpCall.stopped || helpCall.generation !== heard || helpCall.phrase !== String(phrase))
+            if (abandoned() || !blob || !helpCall || helpCall.stopped || helpCall.phrase !== String(phrase))
+                return;
+            if (helpCall.generation !== heard && !helpCall.guideVoice)
                 return;
             stopDeviceVoice();
-            if (!helpCall || helpCall.generation !== heard)
+            if (helpCall && helpCall.player) {
+                helpCall.player.stop();
+                helpCall.player = null;
+            }
+            if (!helpCall || helpCall.stopped || helpCall.phrase !== String(phrase))
                 return;
             helpCall.deviceVoice = false;
+            helpCall.guideVoice = false;
             helpCall.resumeDevice = null;
             helpCall.usingVoice = true;
             helpCall.waiting = false;
             helpCall.pending = false;
             helpCall.between = false;
             return playOwnVoice(blob).then(function (played) {
-                if (!helpCall || helpCall.generation !== heard)
+                if (!helpCall || helpCall.stopped || helpCall.phrase !== String(phrase))
                     return;
                 if (!played)
-                    beginDevicePhrase(phrase);
+                    startGuideVoice(phrase);
             });
         }).catch(function () { });
         return true;

@@ -96,10 +96,17 @@
                                    OnCustomControls="OpenCustomControls"
                                    CustomControlsOpen="_controlsOpen"
                                    OnMonitor="OpenMonitor"
+                                   OnChat="OpenChat"
+                                   ChatOpen="_chatOpen"
                                    OnNavigate="CloseNav" />
                 }
                 else
                 {
+                <div class="nav-item px-3">
+                    <button type="button" class="nav-link nav-chat" aria-pressed="@_chatOpen" title="AI Chatbot assistance" @onclick="OpenChat">
+                        <span class="bi bi-chat-nav-menu" aria-hidden="true"></span> AI Chatbot
+                    </button>
+                </div>
                 <div class="nav-call-actions">
                     <AuthorizeView Roles="@AppRoles.Doctor" Context="hideEmergency">
                         <NotAuthorized>
@@ -308,7 +315,7 @@
             <NotAuthorized>
                 @if (StudioLayout.Enabled)
                 {
-                    <StudioSideNav Guest="true" OnNavigate="CloseNav" OnAccessibility="OpenAccessibility" AccessibilityOpen="_accessibilityOpen" />
+                    <StudioSideNav Guest="true" OnNavigate="CloseNav" OnAccessibility="OpenAccessibility" AccessibilityOpen="_accessibilityOpen" OnChat="OpenChat" ChatOpen="_chatOpen" />
                 }
                 else
                 {
@@ -316,6 +323,11 @@
                     <NavLink class="nav-link nav-dash" href="Account/Login">
                         <span class="bi bi-person-nav-menu" aria-hidden="true"></span> Login
                     </NavLink>
+                </div>
+                <div class="nav-item px-3">
+                    <button type="button" class="nav-link nav-chat" aria-pressed="@_chatOpen" title="AI Chatbot assistance" @onclick="OpenChat">
+                        <span class="bi bi-chat-nav-menu" aria-hidden="true"></span> AI Chatbot
+                    </button>
                 </div>
                 <div class="nav-item px-3">
                     <button type="button" class="nav-link nav-a11y" aria-pressed="@_accessibilityOpen" @onclick="OpenAccessibility">
@@ -511,6 +523,8 @@
     <AccessibilityWindow Visible="_accessibilityOpen" VisibleChanged="OnAccessibilityChanged" />
 }
 
+<AiChatWindow Visible="_chatOpen" VisibleChanged="OnChatChanged" />
+
 @code {
     private string? currentUrl;
     private string? selectedPatientId;
@@ -522,6 +536,7 @@
     private bool _prescriptionOpen;
     private bool _accessibilityOpen;
     private bool _controlsOpen;
+    private bool _chatOpen;
     private bool _authReady;
     private bool? _a11yForDoctor;
     private bool _callOpen;
@@ -889,6 +904,18 @@
     {
         _controlsOpen = true;
         _navOpen = false;
+    }
+
+    private void OpenChat()
+    {
+        _chatOpen = true;
+        _navOpen = false;
+    }
+
+    private Task OnChatChanged(bool visible)
+    {
+        _chatOpen = visible;
+        return Task.CompletedTask;
     }
 
     private Task OnControlsChanged(bool visible)

@@ -1,38 +1,79 @@
 let recognition;
 let spokenOnce = false;
 let speakToken = 0;
+let guideAudio = null;
+let guideAudioUrl = null;
+let guideDone = null;
+
+function stopGuideAudio() {
+    const done = guideDone;
+    guideDone = null;
+    const audio = guideAudio;
+    guideAudio = null;
+    if (audio) {
+        audio.onended = null;
+        audio.onerror = null;
+        try { audio.pause(); } catch { /* already quiet */ }
+    }
+    if (guideAudioUrl) {
+        URL.revokeObjectURL(guideAudioUrl);
+        guideAudioUrl = null;
+    }
+    if (done) done(false);
+}
+
+function humanClip(text) {
+    return fetch("/onboarding-speech", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+            "Content-Type": "application/json",
+            "Accept": "audio/mpeg"
+        },
+        body: JSON.stringify({ text: String(text || ""), conversation: true })
+    }).then((response) => {
+        const type = response.headers.get("content-type") || "";
+        if (!response.ok || !type.includes("audio"))
+            return null;
+        return response.blob();
+    }).then((blob) => (blob && blob.size > 200 ? blob : null));
+}
+
+function playHuman(text, token, rate) {
+    return humanClip(text).then((blob) => {
+        if (token !== speakToken)
+            return false;
+        if (!blob)
+            return false;
+        stopGuideAudio();
+        const url = URL.createObjectURL(blob);
+        guideAudioUrl = url;
+        const audio = new Audio(url);
+        guideAudio = audio;
+        audio.playbackRate = rate;
+        return new Promise((resolve) => {
+            let settled = false;
+            const finish = (ok) => {
+                if (settled) return;
+                settled = true;
+                if (guideDone === finish) guideDone = null;
+                resolve(ok && token === speakToken);
+            };
+            guideDone = finish;
+            audio.onended = () => finish(true);
+            audio.onerror = () => finish(false);
+            const started = audio.play();
+            if (started && typeof started.then === "function")
+                started.then(() => { if (token !== speakToken) finish(false); }).catch(() => finish(false));
+        });
+    });
+}
 
 function notify(dotNetRef, method, arg) {
     const pending = arg === undefined
         ? dotNetRef.invokeMethodAsync(method)
         : dotNetRef.invokeMethodAsync(method, arg);
     pending.catch(() => { });
-}
-
-function pickVoice() {
-    const voices = window.speechSynthesis?.getVoices?.() ?? [];
-    const english = voices.filter((voice) => /^en([-_]|$)/i.test(voice.lang));
-    const score = (voice) => {
-        const name = voice.name.toLowerCase();
-        let points = /^en[-_]us/i.test(voice.lang) ? 2 : 0;
-        if (/natural|neural|online/.test(name))
-            points += 6;
-        if (/aria|jenny|samantha|sara|zira/.test(name))
-            points += 4;
-        if (/female|woman/.test(name))
-            points += 1;
-        if (/david|mark|guy/.test(name))
-            points -= 3;
-        return points;
-    };
-
-    return english.sort((left, right) => score(right) - score(left))[0] || null;
-}
-
-function sentencesOf(text) {
-    const parts = String(text || "").match(/[^.!?]+[.!?]?/g) || [];
-    const sentences = parts.map((part) => part.trim()).filter(Boolean);
-    return sentences.length > 0 ? sentences : [String(text || "").trim()].filter(Boolean);
 }
 
 export function speakGuide(text, slow, dotNetRef) {
@@ -42,12 +83,7 @@ export function speakGuide(text, slow, dotNetRef) {
     guideSpeaking = true;
     ensureSession();
     const token = ++speakToken;
-    if (!window.speechSynthesis) {
-        notify(dotNetRef, "OnGuideSpoken");
-        return;
-    }
-
-    window.speechSynthesis.cancel();
+    stopGuideAudio();
     spokenOnce = false;
     const finish = () => {
         if (token !== speakToken || spokenOnce)
@@ -57,57 +93,17 @@ export function speakGuide(text, slow, dotNetRef) {
         notify(dotNetRef, "OnGuideSpoken");
     };
 
-    const sentences = sentencesOf(text);
-    let index = 0;
-    let started = false;
-    const speakNext = () => {
-        if (token !== speakToken)
-            return;
-        if (index >= sentences.length) {
-            finish();
-            return;
-        }
-
-        const utterance = new SpeechSynthesisUtterance(sentences[index]);
-        index += 1;
-        utterance.lang = "en-US";
-        utterance.rate = slow ? 0.68 : 0.78;
-        utterance.pitch = 1.02;
-        utterance.volume = 1;
-        const voice = pickVoice();
-        if (voice)
-            utterance.voice = voice;
-        utterance.onend = () => {
-            if (token !== speakToken)
-                return;
-            window.setTimeout(speakNext, slow ? 720 : 420);
-        };
-        utterance.onerror = finish;
-        window.speechSynthesis.speak(utterance);
-    };
-
-    const begin = () => {
-        if (token !== speakToken || started)
-            return;
-        started = true;
-        if (sentences.length === 0) {
-            finish();
-            return;
-        }
-        speakNext();
-    };
-
-    if ((window.speechSynthesis.getVoices?.() ?? []).length === 0) {
-        const startOnce = () => {
-            window.speechSynthesis.removeEventListener("voiceschanged", startOnce);
-            begin();
-        };
-        window.speechSynthesis.addEventListener("voiceschanged", startOnce);
-        window.setTimeout(begin, 400);
+    const spoken = String(text || "").trim();
+    if (!spoken) {
+        finish();
         return;
     }
 
-    begin();
+    playHuman(spoken, token, slow ? 0.92 : 1).then((ok) => {
+        if (!ok && token === speakToken)
+            guideSpeaking = false;
+        finish();
+    }).catch(() => finish());
 }
 
 function isEcho(text) {
@@ -162,7 +158,7 @@ function ensureSession() {
             const text = heard.map((item) => item.trim()).filter(Boolean).join("|");
             if (heard.some((item) => phraseHasEnd(item))) {
                 speakToken += 1;
-                window.speechSynthesis?.cancel();
+                stopGuideAudio();
                 stopSession();
                 notify(sessionRef, "OnGuideEnd", text);
                 return;
@@ -260,19 +256,7 @@ export function speakGoodbye(dotNetRef) {
     acceptCommands = false;
     stopSession();
     stopWake();
-    window.speechSynthesis?.cancel();
-    if (!window.speechSynthesis) {
-        notify(dotNetRef, "OnGoodbyeSpoken");
-        return;
-    }
-
-    const utterance = new SpeechSynthesisUtterance("Goodbye.");
-    utterance.lang = "en-US";
-    utterance.rate = 0.9;
-    utterance.pitch = 1.02;
-    const voice = pickVoice();
-    if (voice)
-        utterance.voice = voice;
+    stopGuideAudio();
     let done = false;
     const finish = () => {
         if (done || token !== speakToken)
@@ -280,10 +264,7 @@ export function speakGoodbye(dotNetRef) {
         done = true;
         notify(dotNetRef, "OnGoodbyeSpoken");
     };
-    utterance.onend = finish;
-    utterance.onerror = finish;
-    window.setTimeout(finish, 2200);
-    window.speechSynthesis.speak(utterance);
+    playHuman("Goodbye.", token, 1).then(() => finish()).catch(() => finish());
 }
 
 let wakeRec;
@@ -719,7 +700,7 @@ export function stopWake() {
 export function stopGuideSpeech() {
     speakToken += 1;
     guideSpeaking = false;
-    window.speechSynthesis?.cancel();
+    stopGuideAudio();
 }
 
 export function stopGuide() {

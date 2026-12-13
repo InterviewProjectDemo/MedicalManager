@@ -301,7 +301,7 @@ window.mmOnboarding = {
         this._dotNetRef.invokeMethodAsync("OnSpeechBlocked").catch(() => { });
     },
 
-    /** Human neural voice. Device speechSynthesis is only a backup if the recording cannot be fetched. */
+    /** The guide's own voice. A recording of Ruth, the woman in the pictures. */
     async _speakHuman(text, token) {
         const response = await fetch("/onboarding-speech", {
             method: "POST",
@@ -310,7 +310,7 @@ window.mmOnboarding = {
                 "Content-Type": "application/json",
                 "Accept": "audio/mpeg"
             },
-            body: JSON.stringify({ text })
+            body: JSON.stringify({ text, conversation: true })
         });
 
         if (!response.ok) {
@@ -411,106 +411,6 @@ window.mmOnboarding = {
         } catch {
             if (token !== this._speakToken) return;
         }
-
-        await this._speakWithDeviceVoice(text, token);
-    },
-
-    /** Last resort. The browser reader is the mechanical voice patients asked us to stop using. */
-    _speakWithDeviceVoice(text, token) {
-        if (!window.speechSynthesis) {
-            return Promise.resolve();
-        }
-
-        try {
-            window.speechSynthesis.cancel();
-            window.speechSynthesis.resume();
-        } catch {
-            /* ignore */
-        }
-
-        const chunks = this._splitSpeechChunks(text);
-        if (!chunks.length) {
-            return Promise.resolve();
-        }
-
-        const speakChunk = (index) => new Promise((resolve) => {
-            if (token !== this._speakToken) {
-                resolve();
-                return;
-            }
-
-            const utterance = new SpeechSynthesisUtterance(chunks[index]);
-            this._applyWarmVoice(utterance);
-
-            let settled = false;
-            const finish = () => {
-                if (settled) return;
-                settled = true;
-                clearTimeout(watchdog);
-                if (token !== this._speakToken) {
-                    resolve();
-                    return;
-                }
-                if (index === chunks.length - 1) {
-                    this.setPresenterSpeaking(false);
-                }
-                resolve();
-            };
-
-            const watchdog = setTimeout(finish, this._estimateChunkMs(chunks[index]));
-
-            utterance.onstart = () => {
-                if (token === this._speakToken) {
-                    this._speechUnlocked = true;
-                    this.setPresenterSpeaking(true);
-                    this._startResumeWatch();
-                    try {
-                        window.speechSynthesis.resume();
-                    } catch {
-                        /* ignore */
-                    }
-                }
-            };
-            utterance.onend = finish;
-            utterance.onerror = finish;
-
-            const startSpeak = () => {
-                if (token !== this._speakToken) {
-                    finish();
-                    return;
-                }
-                try {
-                    window.speechSynthesis.speak(utterance);
-                    window.speechSynthesis.resume();
-                } catch {
-                    finish();
-                }
-            };
-
-            if (this._isAppleTouch()) {
-                setTimeout(startSpeak, 40);
-            } else {
-                startSpeak();
-            }
-        });
-
-        const spoken = chunks.reduce(
-            (chain, _, index) => chain.then(() => speakChunk(index)),
-            Promise.resolve()
-        );
-
-        if (this.debugHangMs < 0) {
-            void spoken;
-            return new Promise(() => { });
-        }
-
-        if (this.debugHangMs > 0) {
-            void spoken;
-            const hangMs = this.debugHangMs;
-            return new Promise((resolve) => setTimeout(resolve, hangMs));
-        }
-
-        return spoken;
     },
 
     cancelSpeech() {

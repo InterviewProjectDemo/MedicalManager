@@ -6,6 +6,7 @@
         <NavLink class="studio-nav-link" href="Account/Login" @onclick="OnNavigate">
             @Mark("login", "Log in")
         </NavLink>
+        @ChatButton
         <NavLink class="studio-nav-link" href="Account/Register" @onclick="OnNavigate">
             @Mark("register", "Register")
         </NavLink>
@@ -23,6 +24,7 @@
                 <NavLink class="studio-nav-link" href="@Href("")" Match="NavLinkMatch.All" @onclick="OnNavigate">
                     @Mark("doctor-home", "Dashboard")
                 </NavLink>
+                @ChatButton
                 <NavLink class="studio-nav-link" href="@Href("profile")" @onclick="OnNavigate">
                     @Mark("doctor-profile", "Profile")
                 </NavLink>
@@ -71,6 +73,7 @@
                 <button type="button" class="studio-nav-link" @onclick="OnEmergency">
                     @Mark("emergency", "Emergency")
                 </button>
+                @ChatButton
                 <button type="button" class="studio-nav-link" @onclick="OnVoice">
                     @Mark("voice", "Say Call")
                 </button>
@@ -135,6 +138,8 @@
     [Parameter] public EventCallback OnCustomControls { get; set; }
     [Parameter] public bool CustomControlsOpen { get; set; }
     [Parameter] public EventCallback OnMonitor { get; set; }
+    [Parameter] public EventCallback OnChat { get; set; }
+    [Parameter] public bool ChatOpen { get; set; }
 
     private async Task OpenPrescription()
     {
@@ -159,6 +164,26 @@
         await OnNavigate.InvokeAsync();
         await OnMonitor.InvokeAsync();
     }
+
+    private async Task OpenChat()
+    {
+        await OnNavigate.InvokeAsync();
+        await OnChat.InvokeAsync();
+    }
+
+    private RenderFragment ChatButton => @<button type="button" class="studio-nav-link @(ChatOpen ? "active" : null)" aria-pressed="@(ChatOpen ? "true" : "false")" title="AI Chatbot assistance" @onclick="OpenChat">
+        <span class="studio-nav-mark">
+            <span class="studio-nav-orb studio-nav-chat-orb" aria-hidden="true">
+                <svg viewBox="0 0 64 64" focusable="false">
+                    <path fill="#ffffff" d="M12 16h32a8 8 0 0 1 8 8v12a8 8 0 0 1-8 8H30l-12 10v-10h-6a8 8 0 0 1-8-8V24a8 8 0 0 1 8-8z" />
+                    <circle cx="26" cy="30" r="2.4" fill="#0e7490" />
+                    <circle cx="34" cy="30" r="2.4" fill="#0e7490" />
+                    <circle cx="42" cy="30" r="2.4" fill="#0e7490" />
+                </svg>
+            </span>
+            <span class="studio-nav-name">AI Chat</span>
+        </span>
+    </button>;
 
     private string Href(string path) => CareLinks.To(path, PatientUserId);
 
