@@ -25,6 +25,10 @@ let stepWeights = [];
 let stepIndex = -1;
 let pendingStep = null;
 let seekUntil = 0;
+let mouthTimer = null;
+let mouthAt = 0;
+let mouthCursor = 0;
+const mouthShapes = [0, 1, 2, 1, 0, 1, 5, 1, 0];
 
 const silentWav = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=";
 
@@ -38,6 +42,42 @@ function clock(seconds) {
     return Math.floor(total / 60) + ":" + String(total % 60).padStart(2, "0");
 }
 
+function prefersStill() {
+    return window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+}
+
+function showMouth(frame) {
+    mouthAt = frame;
+    const images = root?.querySelectorAll("[data-ai-presenter] img");
+    if (!images?.length) return;
+    images.forEach((img, index) => img.classList.toggle("is-on", index === frame));
+}
+
+function mouthDelay() {
+    const speed = rate > 0 ? rate : 1;
+    const hold = 280 + Math.floor(Math.random() * 120);
+    return Math.max(160, Math.round(hold / speed));
+}
+
+function startMouth() {
+    if (mouthTimer || prefersStill()) return;
+    const tick = () => {
+        mouthCursor = (mouthCursor + 1) % mouthShapes.length;
+        showMouth(mouthShapes[mouthCursor]);
+        mouthTimer = setTimeout(tick, mouthDelay());
+    };
+    mouthTimer = setTimeout(tick, mouthDelay());
+}
+
+function stopMouth() {
+    if (mouthTimer) {
+        clearTimeout(mouthTimer);
+        mouthTimer = null;
+    }
+    mouthCursor = 0;
+    showMouth(0);
+}
+
 function paint(state, current, duration) {
     const bar = root?.querySelector("[data-ai-progress]");
     const time = root?.querySelector("[data-ai-time]");
@@ -45,7 +85,14 @@ function paint(state, current, duration) {
     const pct = duration > 0 ? Math.min(100, Math.max(0, (current / duration) * 100)) : 0;
     if (bar) bar.style.width = pct + "%";
     if (time) time.textContent = clock(current) + " / " + clock(duration);
-    if (presenter) presenter.classList.toggle("is-speaking", state === "playing");
+    const speaking = state === "playing" && !prefersStill();
+    if (presenter) presenter.classList.toggle("is-speaking", speaking);
+    if (speaking) {
+        showMouth(mouthAt);
+        startMouth();
+    } else {
+        stopMouth();
+    }
 }
 
 function report(state, current, duration) {
@@ -600,6 +647,7 @@ export function focusStep() {
 }
 
 export function stop() {
+    stopMouth();
     stopListen();
     stopPlayback();
     lastText = "";

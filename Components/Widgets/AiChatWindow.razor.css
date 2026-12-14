@@ -466,21 +466,14 @@
     width: 100%;
     height: 100%;
     object-fit: cover;
+    object-position: center 18%;
     opacity: 0;
+    transition: opacity 0.18s ease-out;
 }
 
-.ai-presenter img:first-child {
+.ai-presenter img.is-on,
+.ai-presenter:not(:has(img.is-on)) img:first-child {
     opacity: 1;
-}
-
-.ai-presenter.is-speaking img {
-    animation: ai-viseme var(--viseme, 0.9s) infinite;
-    animation-delay: calc(var(--i) * calc(var(--viseme, 0.9s) / -6));
-}
-
-@keyframes ai-viseme {
-    0%, 15% { opacity: 1; }
-    16%, 100% { opacity: 0; }
 }
 
 .ai-preparing {
@@ -754,11 +747,7 @@
         animation: none;
     }
 
-    .ai-presenter.is-speaking img {
-        animation: none;
-    }
-
-    .ai-presenter.is-speaking img:first-child {
-        opacity: 1;
+    .ai-presenter img {
+        transition: none;
     }
 }
