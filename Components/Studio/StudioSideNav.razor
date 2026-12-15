@@ -98,6 +98,21 @@
                 <NavLink class="studio-nav-link" href="access-requests" @onclick="OnNavigate">
                     @Mark("access", "Access")
                 </NavLink>
+                <NavLink class="studio-nav-link" href="visit-notes" @onclick="OnNavigate">
+                    @Mark("doctor-notes", "Notes")
+                </NavLink>
+                <NavLink class="studio-nav-link" href="messages" @onclick="OnNavigate">
+                    @Mark("doctor-message", "Message")
+                </NavLink>
+                <NavLink class="studio-nav-link" href="video-visit" @onclick="OnNavigate">
+                    @Mark("doctor-video", "Video Visit")
+                </NavLink>
+                <NavLink class="studio-nav-link" href="after-visit" @onclick="OnNavigate">
+                    @Mark("doctor-summary", "After-visit summary")
+                </NavLink>
+                <NavLink class="studio-nav-link" href="referral" @onclick="OnNavigate">
+                    @Mark("doctor-referral", "Referral")
+                </NavLink>
                 <NavLink class="studio-nav-link" href="@Href("calendar")" @onclick="OnNavigate">
                     @Mark("appt", "Calendar")
                 </NavLink>

@@ -51,7 +51,7 @@
                                         {
                                             <div class="ai-menu" aria-label="Left menu">
                                                 <p class="ai-kicker">Left menu</p>
-                                                @foreach (var tile in AiChatGuides.MenuTiles)
+                                                @foreach (var tile in AiChatGuides.TilesFor(beat.Target))
                                                 {
                                                     var aimed = string.Equals(tile.Label, beat.Target, StringComparison.OrdinalIgnoreCase);
                                                     <button type="button" class="ai-menu-item @(aimed ? "is-target" : null)" @attributes="Jump(aimed, tile.TopicId)">

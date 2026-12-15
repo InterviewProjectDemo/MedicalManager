@@ -41,6 +41,24 @@ public static class AiChatGuides
         new("Resource", "Trusted health links", "resource")
     ];
 
+    public static readonly Tile[] CareTiles =
+    [
+        new("Patients", "Ask a patient to approve access", "request-approval"),
+        new("Access", "Approve, deny, or revoke a doctor", "patient-approve"),
+        new("Prescription", "Order labs or a medicine", "prescription"),
+        new("Notes", "Write or read visit notes", "doctor-notes"),
+        new("Message", "Write to a doctor or a patient", "doctor-message"),
+        new("Set Appointment", "Propose a date and time", "set-appointment"),
+        new("Video Visit", "Invite or join a video visit", "video-invite"),
+        new("After-visit summary", "Write or read a visit summary", "visit-summary-doctor"),
+        new("Referral", "Send or read a referral", "referral-send")
+    ];
+
+    public static Tile[] TilesFor(string target) =>
+        CareTiles.Any(tile => string.Equals(tile.Label, target, StringComparison.OrdinalIgnoreCase))
+            ? CareTiles
+            : MenuTiles;
+
     public static readonly Topic[] Topics = Build();
 
     private static Topic[] Build()
@@ -105,7 +123,7 @@ public static class AiChatGuides
             Guide("around", "How to find a feature", "/studio/studio-home.jpg",
                 ["where", "find a feature", "home screen", "what can i do", "features"],
                 Home("Home", "The home screen is a row of pictures. Click the picture for what you want to do. Blood pressure, blood sugar, labs, medications, appointments, to do, the calendar, doctors, and med check are all here.", ""),
-                Menu("Menu", "The left menu opens Say Call, Monitor, Accessibility, Controls, Layout, Profile, Schedule, and Resource. Emergency is there when you need help. Account and Log out sit at the bottom.", ""),
+                Menu("Menu", "The left menu opens Say Call, Monitor, Accessibility, Controls, Layout, Profile, Schedule, and Resource. A doctor also sees Patients, Prescription, Notes, Message, Set Appointment, Video Visit, After-visit summary, and Referral. A patient sees Access, Notes, Message, Video Visit, After-visit summary, and Referral.", ""),
                 Done("Next", "Choose a How to topic, and I will open that window and walk through each field with you. You can tap any step to move.", "Pick a How to topic")),
 
             Guide("medication", "How to enter a medication", "/studio/studio-meds.jpg",
@@ -279,7 +297,154 @@ public static class AiChatGuides
                 S("form", "Ask", "The box is Ask a health question. This practice types a food question. I can show you the box. I cannot answer the health question myself.", "Resource", "",
                     F("Ask a health question", "Foods and blood sugar", true)),
                 Open("Search", "Choose Search. The page looks up that question.", "Resource", "Search"),
-                Done("Links", "The same page keeps trusted links for diabetes, kidney health, and nutrition. This assistant explains the screen. It does not give medical advice.", "Links stay on this page"))
+                Done("Links", "The same page keeps trusted links for diabetes, kidney health, and nutrition. This assistant explains the screen. It does not give medical advice.", "Links stay on this page")),
+
+            Guide("together", "How a doctor and a patient work together", "/studio/studio-doctor.jpg",
+                ["doctor and patient", "patient interface", "doctor interface", "what can a doctor do", "what can a patient do", "care team"],
+                Menu("Doctor", "A doctor starts in the left menu. Patients is where access is requested. Prescription, Notes, Message, Set Appointment, Video Visit, After-visit summary, and Referral are the visit tools.", "Patients"),
+                Menu("Patient", "A patient uses the same left menu. Access is where a request is approved, denied, or revoked. Notes, Message, Video Visit, After-visit summary, and Referral are where the patient replies and reads.", "Access"),
+                Done("Next", "Pick the How to that matches the question. Each one opens the window and names the button.", "Pick one How to")),
+
+            Guide("request-approval", "How a doctor requests patient approval", "/studio/studio-patients.jpg",
+                ["request patient approval", "send approval request", "chart access", "request access", "ask the patient to approve", "approval request"],
+                Menu("Patients", "In the left menu, click Patients. This list is only for a doctor.", "Patients"),
+                Open("Select", "Select the patient's radio button. The request form opens for that one person.", "Request access", "Select patient"),
+                Form("Records", "Under Records to request, check View or Update for Labs, blood pressure, sugar, medication, To Do, or Doctors. Update includes viewing.", "Records to request", "Labs",
+                    Fields(("Labs", "Update"), ("Blood pressure", "View"), ("Medication", "Update"))),
+                Open("Send", "Click Send approval request. The code goes to the phone on the patient's profile, and to their email when one is saved. You never see the code.", "Request access", "Send approval request"),
+                Done("Waiting", "The request sits under Waiting for patient approval until the patient approves or denies it.", "Waiting for the patient")),
+
+            Guide("resend-code", "How a doctor sends a new approval code", "/studio/studio-patients.jpg",
+                ["send a new code", "new approval code", "code expired", "resend approval", "resend the code"],
+                Menu("Patients", "In the left menu, click Patients.", "Patients"),
+                Open("Waiting", "Find the request under Waiting for patient approval.", "Waiting for patient approval", "Waiting for patient approval"),
+                Done("Code", "Click Send a new code. The new code goes to the patient. Ask them to use that code on Access requests.", "Send a new code")),
+
+            Guide("patient-approve", "How a patient approves a doctor", "/studio/studio-access.jpg",
+                ["approve a doctor", "patient approves", "give approval", "enter the approval code", "how do i approve", "accept the doctor", "approves a doctor"],
+                Menu("Access", "Sign in as the patient. In the left menu, click Access. The page title is Access requests.", "Access"),
+                Open("Waiting", "Under Waiting for your code, find the doctor's name. The line under the name says which records they asked to see.", "Waiting for your code", "Waiting for your code"),
+                Form("Code", "Type the approval code from your phone or email. The doctor does not know this code.", "Approval code", "Approval code",
+                    Fields(("Approval code", "From your phone"))),
+                Done("Approve", "Click Approve. That doctor can then open the records you allowed. If the code expired, ask the doctor to send a new one.", "Approve")),
+
+            Guide("patient-deny", "How a patient denies a doctor", "/studio/studio-access.jpg",
+                ["deny access", "deny a doctor", "decline the request", "reject the doctor", "do not approve"],
+                Menu("Access", "Sign in as the patient. In the left menu, click Access.", "Access"),
+                Open("Request", "Under Waiting for your code, find that doctor's request.", "Waiting for your code", "Waiting for your code"),
+                Done("Deny", "Click Deny. The doctor is not given access. You do not need to enter the code to deny.", "Deny")),
+
+            Guide("patient-revoke", "How a patient revokes a doctor", "/studio/studio-access.jpg",
+                ["revoke access", "remove a doctor", "stop a doctor's access", "take away access", "revoke"],
+                Menu("Access", "Sign in as the patient. In the left menu, click Access.", "Access"),
+                Open("Approved", "Scroll to Approved doctors. Each row shows the doctor's name and what they can open.", "Approved doctors", "Approved doctors"),
+                Done("Revoke", "Click Revoke on that row. That doctor loses access to your records.", "Revoke")),
+
+            Guide("prescription", "How a doctor orders labs or medicine", "/studio/studio-doctor-rx.jpg",
+                ["prescription", "order labs", "order a medication", "prescribe", "prescribe a medication", "lab order", "dialysis labs"],
+                Menu("Prescription", "The patient must already have approved Update for labs or access to medication. In the left menu, click Prescription.", "Prescription"),
+                Form("Patient", "Choose the patient. If the chart is not approved, the window says so and points you back to Patients.", "Prescription", "Patient",
+                    Fields(("Patient", "The approved patient"), ("Lab", "On"), ("Medication", "On"))),
+                Open("Include", "Under Include, check Lab, Medication, or both. Lab groups include Dialysis. For a medicine, fill Name and a clock time such as 8:00 AM.", "Include", "Lab"),
+                Done("Submit", "Click Submit. The order is saved on that patient's lab chart or medication page.", "Submit")),
+
+            Guide("doctor-notes", "How a doctor writes notes", "/studio/studio-doctor-notes.jpg",
+                ["doctor notes", "write a note", "clinical notes", "add a doctor note", "notes for this patient"],
+                Menu("Notes", "The patient must have approved access. In the left menu, click Notes.", "Notes"),
+                Open("Patient", "Choose the patient when more than one is approved. The window stays on that one person.", "Notes", "Patient"),
+                Form("Note", "Under Doctor, use Add a doctor note. This practice types a short visit note.", "Add a doctor note", "Add a doctor note",
+                    Fields(("Add a doctor note", "Visit note"))),
+                Done("Save", "Click Save note. The patient can read this note from their Notes page. They cannot edit your section.", "Save note")),
+
+            Guide("patient-notes", "How a patient writes notes", "/studio/studio-doctor-notes.jpg",
+                ["patient notes", "write my notes", "add a patient note", "my own notes"],
+                Menu("Notes", "Sign in as the patient. In the left menu, click Notes.", "Notes"),
+                Form("Note", "The Patient column is only yours. Use Add a patient note.", "Add a patient note", "Add a patient note",
+                    Fields(("Add a patient note", "How I feel today"))),
+                Done("Save", "Click Save note. A doctor does not add to this column. If no doctor is approved yet, the Doctor column says so.", "Save note")),
+
+            Guide("read-notes", "How a patient reads a doctor's notes", "/studio/studio-doctor-notes.jpg",
+                ["read doctor notes", "where are the notes", "doctor wrote a note", "see the doctor's notes"],
+                Menu("Notes", "Sign in as the patient. In the left menu, click Notes.", "Notes"),
+                Open("Doctor", "The Doctor column is on the right. If you approved more than one doctor, click that doctor's name at the top.", "Doctor notes", "Doctor"),
+                Done("Sort", "Use Date to show Newest first or Oldest first. You can read this column. Only the doctor can add to it.", "Newest first")),
+
+            Guide("doctor-message", "How a doctor messages a patient", "/studio/studio-doctor-message.jpg",
+                ["message a patient", "message the patient", "send a message", "write to the patient", "doctor message"],
+                Menu("Message", "The patient must have approved access. In the left menu, click Message. This is a private thread with that one patient.", "Message"),
+                Open("Patient", "Choose the patient when more than one is approved. The thread shows Patient or Doctor on each message.", "Message", "Patient"),
+                Form("Write", "The box is labeled Message to this patient. Type the message.", "Message to this patient", "Message to this patient",
+                    Fields(("Message to this patient", "Please check your labs"))),
+                Done("Send", "Click Send. The patient sees it under Message, on the tab with your name.", "Send")),
+
+            Guide("patient-message", "How a patient messages a doctor", "/studio/studio-doctor-message.jpg",
+                ["message my doctor", "message a doctor", "reply to my doctor", "write to the doctor", "patient message", "message the doctor"],
+                Menu("Message", "Sign in as the patient. In the left menu, click Message. A tab appears for each doctor you can message.", "Message"),
+                Open("Doctor", "Click the doctor's name if more than one tab is showing. If none appear, approve that doctor first on Access.", "Doctors", "Doctor"),
+                Form("Write", "The box is labeled Message to this doctor. Type your reply.", "Message to this doctor", "Message to this doctor",
+                    Fields(("Message to this doctor", "I can join this afternoon"))),
+                Done("Send", "Click Send. The doctor sees it in the same private thread.", "Send")),
+
+            Guide("set-appointment", "How a doctor sets an appointment", "/studio/studio-doctor-appt.jpg",
+                ["set an appointment", "propose an appointment", "schedule a patient", "save appointment", "appointment for a patient"],
+                Menu("Set Appointment", "The patient must have approved access. In the left menu, click Set Appointment. A live seat that both people confirm is the Calendar, not this page.", "Set Appointment"),
+                Open("Patient", "Choose the patient when more than one is approved.", "Set Appointment", "Patient"),
+                Form("When", "Fill Date, Time, and Reason. This practice uses tomorrow at 9:00 for a follow-up.", "Set appointment", "Reason",
+                    Fields(("Date", "Tomorrow"), ("Time", "9:00"), ("Reason", "Follow-up"))),
+                Done("Save", "Click Save appointment. The patient sees it on their appointment list.", "Save appointment")),
+
+            Guide("video-invite", "How a doctor invites a video visit", "/studio/studio-doctor-video.jpg",
+                ["invite a video visit", "video visit", "send video invite", "start a video visit", "video call the patient"],
+                Menu("Video", "The patient must have approved access. In the left menu, click Video Visit.", "Video Visit"),
+                Open("Patient", "Choose the patient. The page says a video invite can be sent only for that patient.", "Video Visit", "Patient"),
+                Done("Invite", "Click Send video invite. The patient sees your name, specialty, and the time in their Video Visit window, with Join.", "Send video invite")),
+
+            Guide("video-join-doctor", "How a doctor joins the video visit", "/studio/studio-doctor-video.jpg",
+                ["doctor join video", "join the video visit", "after the invite", "invite sent"],
+                Menu("Video", "Stay on Video Visit after the invite. The card says Invite sent.", "Video Visit"),
+                Done("Join", "Click Join when you are ready. Leave steps out of the call. End visit closes it for both of you.", "Join")),
+
+            Guide("video-join-patient", "How a patient joins a video visit", "/studio/studio-doctor-video.jpg",
+                ["join a video visit", "patient video", "video invite", "how do i join", "join the call"],
+                Menu("Video", "Sign in as the patient. In the left menu, click Video Visit. You do not send the invite. The doctor does.", "Video Visit"),
+                Open("Invite", "When an invite arrives, the card shows the doctor's name, specialty, and time. Until then, the page says your doctor starts the visit.", "Video Visit", "Join"),
+                Done("Join", "Click Join. Your camera is labeled You, and the other person is labeled Other person. Click Leave when you step out.", "Join")),
+
+            Guide("video-transcript", "How a doctor saves the visit transcript", "/studio/studio-doctor-video.jpg",
+                ["visit transcript", "medical transcript", "dictation", "email the transcript", "patient can view"],
+                Menu("Video", "On Video Visit, under the invite, the transcript is optional.", "Video Visit"),
+                Open("Start", "Click Start medical transcript during the visit. Allow the microphone if the browser asks. Stop dictation pauses it. Resume dictation continues.", "Transcript", "Start medical transcript"),
+                Form("Share", "Check Patient can view if the patient should be allowed to read it.", "Transcript", "Patient can view",
+                    Fields(("Patient can view", "On"), ("Transcript", "Visit notes"))),
+                Done("Save", "Click Save to keep it, Email to send it to the patient, or Archive to file it.", "Save")),
+
+            Guide("visit-summary-doctor", "How a doctor writes a visit summary", "/studio/studio-doctor-summary.jpg",
+                ["write a visit summary", "after visit summary", "after-visit summary", "save summary", "visit summary for the patient"],
+                Menu("Patient", "First click Patients and select that patient's radio button. You need an approved grant for them.", "Patients"),
+                Menu("Summary", "Then click After-visit summary in the left menu.", "After-visit summary"),
+                Form("Write", "The box is New summary. Type what the patient should remember from the visit.", "New summary", "New summary",
+                    Fields(("New summary", "Reviewed labs and the plan"))),
+                Done("Save", "Click Save summary. The patient finds it under After-visit summary. To change one later, open it and click Save changes.", "Save summary")),
+
+            Guide("visit-summary-patient", "How a patient finds a visit summary", "/studio/studio-doctor-summary.jpg",
+                ["where is the visit summary", "read the visit summary", "where is the after visit summary", "find my summary", "view visit summary", "where to look for the summary"],
+                Menu("Summary", "Sign in as the patient. In the left menu, click After-visit summary. This page is read only. Your doctors write the summaries.", "After-visit summary"),
+                Form("Find", "Use From and To for a date range, Sort for newest, oldest, summary, or doctor, and Find for a doctor's name or words in the summary.", "Visit summaries", "Find",
+                    Fields(("From", "Start date"), ("To", "End date"), ("Sort", "Newest first"), ("Find", "Doctor or words"))),
+                Done("Step", "First, Previous, and Next step through each visit. Clear filters removes the date, sort, and search.", "Next")),
+
+            Guide("referral-send", "How a doctor sends a referral", "/studio/studio-doctor-referral.jpg",
+                ["send a referral", "refer a patient", "referral", "another specialty"],
+                Menu("Referral", "The patient must have approved access. In the left menu, click Referral.", "Referral"),
+                Open("Patient", "Choose the patient when more than one is approved.", "Referral", "Patient"),
+                Form("Details", "Fill Specialty, Clinician, and Reason. This practice uses Cardiology.", "Referral", "Specialty",
+                    Fields(("Specialty", "Cardiology"), ("Clinician", "Dr. Lee"), ("Reason", "Heart follow-up"))),
+                Done("Save", "Click Save referral. The patient can read it on their Referral page.", "Save referral")),
+
+            Guide("referral-read", "How a patient reads a referral", "/studio/studio-doctor-referral.jpg",
+                ["read a referral", "where is my referral", "patient referral", "see the referral"],
+                Menu("Referral", "Sign in as the patient. In the left menu, click Referral.", "Referral"),
+                Done("Read", "Each card shows the specialty, the date, the reason, and the clinician. If no doctor is approved yet, approve them first on Access.", "Referral"))
         ];
     }
 

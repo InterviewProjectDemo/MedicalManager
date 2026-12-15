@@ -239,7 +239,7 @@ function cleanQuestion(question) {
 function fallbackNarration(question) {
     const asked = cleanQuestion(question);
     const lead = asked ? `You asked, ${asked}. ` : "";
-    return lead + "I can walk you from the picture you click, into the window, and through each field. Choose How to, or ask about a medication, blood pressure, blood sugar, a graph, labs, the calendar, or controls.";
+    return lead + "I can walk you from the picture you click, into the window, and through each field. Choose How to, or ask about a medication, blood pressure, labs, a doctor approval, a message, a video visit, or a visit summary.";
 }
 
 function homeSteps(narration) {
