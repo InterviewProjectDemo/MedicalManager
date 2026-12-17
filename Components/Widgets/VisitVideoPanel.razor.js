@@ -1,38 +1,81 @@
 let pc = null;
 let localStream = null;
+let remoteStream = null;
 let dotNet = null;
+let inCallSession = false;
 const pendingIce = [];
+
+function beginDuplexAudio() {
+    if (inCallSession)
+        return;
+    inCallSession = true;
+    window.mmDevices?.beginCallSession?.();
+}
+
+function endDuplexAudio() {
+    if (!inCallSession)
+        return;
+    inCallSession = false;
+    window.mmDevices?.endCallSession?.();
+}
+
+function attachRemote(remoteVideo, track, streams) {
+    if (!(remoteVideo instanceof HTMLVideoElement) || !track)
+        return;
+
+    const inbound = streams && streams[0]
+        ? streams[0]
+        : (remoteStream || new MediaStream());
+    if (!streams || !streams[0]) {
+        if (!inbound.getTracks().includes(track))
+            inbound.addTrack(track);
+    }
+    remoteStream = inbound;
+    remoteVideo.srcObject = inbound;
+    remoteVideo.muted = false;
+    remoteVideo.volume = 1;
+    remoteVideo.playsInline = true;
+    remoteVideo.autoplay = true;
+    window.mmDevices?.applySink?.(remoteVideo);
+    remoteVideo.play().catch(() => { });
+}
 
 export async function startCall(localVideo, remoteVideo, dotNetRef) {
     hangup(localVideo, remoteVideo);
     dotNet = dotNetRef;
-    localStream = window.mmDevices?.openStream
-        ? await window.mmDevices.openStream({ audio: true, video: true })
-        : await navigator.mediaDevices.getUserMedia({ audio: true, video: true });
-    localVideo.srcObject = localStream;
-    await localVideo.play().catch(() => { });
+    beginDuplexAudio();
+    try {
+        localStream = window.mmDevices?.openStream
+            ? await window.mmDevices.openStream({ audio: true, video: true })
+            : await navigator.mediaDevices.getUserMedia({ audio: true, video: true });
+        for (const track of localStream.getTracks())
+            track.enabled = true;
+        localVideo.srcObject = localStream;
+        localVideo.muted = true;
+        await localVideo.play().catch(() => { });
 
-    pc = new RTCPeerConnection({ iceServers: [{ urls: "stun:stun.l.google.com:19302" }] });
-    for (const track of localStream.getTracks())
-        pc.addTrack(track, localStream);
+        pc = new RTCPeerConnection({ iceServers: [{ urls: "stun:stun.l.google.com:19302" }] });
+        for (const track of localStream.getTracks())
+            pc.addTrack(track, localStream);
 
-    pc.ontrack = (event) => {
-        const [stream] = event.streams;
-        if (!stream)
-            return;
-        remoteVideo.srcObject = stream;
-        window.mmDevices?.applySink?.(remoteVideo);
-        remoteVideo.play().catch(() => { });
-    };
-    pc.onicecandidate = (event) => {
-        if (!event.candidate || !dotNet)
-            return;
-        dotNet.invokeMethodAsync("OnLocalIce", JSON.stringify(event.candidate.toJSON()));
-    };
-    pc.onconnectionstatechange = () => {
-        if (dotNet && pc)
-            dotNet.invokeMethodAsync("OnConnectionState", pc.connectionState);
-    };
+        pc.ontrack = (event) => {
+            if (event.track)
+                event.track.enabled = true;
+            attachRemote(remoteVideo, event.track, event.streams);
+        };
+        pc.onicecandidate = (event) => {
+            if (!event.candidate || !dotNet)
+                return;
+            dotNet.invokeMethodAsync("OnLocalIce", JSON.stringify(event.candidate.toJSON()));
+        };
+        pc.onconnectionstatechange = () => {
+            if (dotNet && pc)
+                dotNet.invokeMethodAsync("OnConnectionState", pc.connectionState);
+        };
+    } catch (error) {
+        hangup(localVideo, remoteVideo);
+        throw error;
+    }
 }
 
 export async function makeOffer() {
@@ -73,11 +116,18 @@ export async function addIce(candidateJson) {
 }
 
 export function resume(localVideo, remoteVideo) {
+    beginDuplexAudio();
+    if (remoteVideo) {
+        remoteVideo.muted = false;
+        remoteVideo.volume = 1;
+        window.mmDevices?.applySink?.(remoteVideo);
+    }
     localVideo?.play?.().catch(() => { });
     remoteVideo?.play?.().catch(() => { });
 }
 
 export function clearRemote(remoteVideo) {
+    remoteStream = null;
     if (remoteVideo)
         remoteVideo.srcObject = null;
 }
@@ -176,11 +226,13 @@ export function hangup(localVideo, remoteVideo) {
             track.stop();
         localStream = null;
     }
+    remoteStream = null;
     if (localVideo)
         localVideo.srcObject = null;
     if (remoteVideo)
         remoteVideo.srcObject = null;
     dotNet = null;
+    endDuplexAudio();
 }
 
 async function flushIce() {

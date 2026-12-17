@@ -11,7 +11,13 @@
 
     function sessionPlayback() {
         try {
-            if (navigator.audioSession && navigator.audioSession.type !== "playback")
+            // Keep duplex calls on play-and-record. playback-only silences the mic
+            // on WebKit while a video visit or phone call is live.
+            if (!navigator.audioSession)
+                return;
+            if (navigator.audioSession.type === "play-and-record" || navigator.audioSession.type === "record")
+                return;
+            if (navigator.audioSession.type !== "playback")
                 navigator.audioSession.type = "playback";
         } catch (e) { /* this browser has no audio session */ }
     }
