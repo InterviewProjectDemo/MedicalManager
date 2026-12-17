@@ -1,6 +1,8 @@
 let pc = null;
 let localStream = null;
-let remoteStream = null;
+let remoteAudioStream = null;
+let remoteVideoStream = null;
+let remoteAudio = null;
 let dotNet = null;
 let inCallSession = false;
 const pendingIce = [];
@@ -19,25 +21,96 @@ function endDuplexAudio() {
     window.mmDevices?.endCallSession?.();
 }
 
+function ensureRemoteAudio() {
+    if (remoteAudio && remoteAudio.isConnected !== false)
+        return remoteAudio;
+    const audio = document.createElement("audio");
+    audio.setAttribute("playsinline", "true");
+    audio.setAttribute("webkit-playsinline", "true");
+    audio.playsInline = true;
+    audio.autoplay = true;
+    audio.controls = false;
+    audio.volume = 1;
+    audio.muted = false;
+    audio.style.cssText = "position:fixed;width:0;height:0;opacity:0;pointer-events:none;";
+    (document.body || document.documentElement).appendChild(audio);
+    remoteAudio = audio;
+    return audio;
+}
+
+async function unlockRemoteAudio() {
+    const audio = ensureRemoteAudio();
+    // Join is a user gesture: unlock unmuted remote playback before tracks arrive.
+    audio.muted = true;
+    try {
+        audio.srcObject = new MediaStream();
+        await audio.play().catch(() => { });
+    } catch {
+        /* later ontrack play retries */
+    }
+    audio.muted = false;
+    window.mmDevices?.applySink?.(audio);
+}
+
+function playMedia(element) {
+    if (!element)
+        return;
+    const started = element.play?.();
+    if (started && typeof started.catch === "function")
+        started.catch(() => { });
+}
+
 function attachRemote(remoteVideo, track, streams) {
-    if (!(remoteVideo instanceof HTMLVideoElement) || !track)
+    if (!track)
+        return;
+    track.enabled = true;
+
+    if (track.kind === "audio") {
+        const inbound = remoteAudioStream || new MediaStream();
+        if (!inbound.getTracks().includes(track))
+            inbound.addTrack(track);
+        remoteAudioStream = inbound;
+        const audio = ensureRemoteAudio();
+        audio.srcObject = inbound;
+        audio.muted = false;
+        audio.volume = 1;
+        window.mmDevices?.applySink?.(audio);
+        playMedia(audio);
+        return;
+    }
+
+    if (!(remoteVideo instanceof HTMLVideoElement))
         return;
 
-    const inbound = streams && streams[0]
-        ? streams[0]
-        : (remoteStream || new MediaStream());
-    if (!streams || !streams[0]) {
+    // Prefer the peer's MediaStream when present, but keep audio on the
+    // dedicated <audio> element so autoplay policies do not mute speech.
+    let inbound = remoteVideoStream;
+    if (streams && streams[0]) {
+        inbound = new MediaStream(streams[0].getVideoTracks());
+        for (const audioTrack of streams[0].getAudioTracks()) {
+            audioTrack.enabled = true;
+            const audioInbound = remoteAudioStream || new MediaStream();
+            if (!audioInbound.getTracks().includes(audioTrack))
+                audioInbound.addTrack(audioTrack);
+            remoteAudioStream = audioInbound;
+            const audio = ensureRemoteAudio();
+            audio.srcObject = audioInbound;
+            audio.muted = false;
+            audio.volume = 1;
+            window.mmDevices?.applySink?.(audio);
+            playMedia(audio);
+        }
+    } else {
+        inbound = inbound || new MediaStream();
         if (!inbound.getTracks().includes(track))
             inbound.addTrack(track);
     }
-    remoteStream = inbound;
+    remoteVideoStream = inbound;
     remoteVideo.srcObject = inbound;
-    remoteVideo.muted = false;
-    remoteVideo.volume = 1;
+    remoteVideo.muted = true;
     remoteVideo.playsInline = true;
     remoteVideo.autoplay = true;
-    window.mmDevices?.applySink?.(remoteVideo);
-    remoteVideo.play().catch(() => { });
+    playMedia(remoteVideo);
 }
 
 export async function startCall(localVideo, remoteVideo, dotNetRef) {
@@ -45,11 +118,14 @@ export async function startCall(localVideo, remoteVideo, dotNetRef) {
     dotNet = dotNetRef;
     beginDuplexAudio();
     try {
+        await unlockRemoteAudio();
         localStream = window.mmDevices?.openStream
             ? await window.mmDevices.openStream({ audio: true, video: true })
             : await navigator.mediaDevices.getUserMedia({ audio: true, video: true });
         for (const track of localStream.getTracks())
             track.enabled = true;
+        if (!(localStream.getAudioTracks().length > 0))
+            throw new Error("Microphone track missing.");
         localVideo.srcObject = localStream;
         localVideo.muted = true;
         await localVideo.play().catch(() => { });
@@ -58,11 +134,7 @@ export async function startCall(localVideo, remoteVideo, dotNetRef) {
         for (const track of localStream.getTracks())
             pc.addTrack(track, localStream);
 
-        pc.ontrack = (event) => {
-            if (event.track)
-                event.track.enabled = true;
-            attachRemote(remoteVideo, event.track, event.streams);
-        };
+        pc.ontrack = (event) => attachRemote(remoteVideo, event.track, event.streams);
         pc.onicecandidate = (event) => {
             if (!event.candidate || !dotNet)
                 return;
@@ -117,17 +189,23 @@ export async function addIce(candidateJson) {
 
 export function resume(localVideo, remoteVideo) {
     beginDuplexAudio();
-    if (remoteVideo) {
-        remoteVideo.muted = false;
-        remoteVideo.volume = 1;
-        window.mmDevices?.applySink?.(remoteVideo);
+    if (remoteAudio) {
+        remoteAudio.muted = false;
+        remoteAudio.volume = 1;
+        window.mmDevices?.applySink?.(remoteAudio);
+        playMedia(remoteAudio);
     }
-    localVideo?.play?.().catch(() => { });
-    remoteVideo?.play?.().catch(() => { });
+    playMedia(localVideo);
+    playMedia(remoteVideo);
 }
 
 export function clearRemote(remoteVideo) {
-    remoteStream = null;
+    remoteAudioStream = null;
+    remoteVideoStream = null;
+    if (remoteAudio) {
+        remoteAudio.srcObject = null;
+        try { remoteAudio.pause(); } catch { /* already quiet */ }
+    }
     if (remoteVideo)
         remoteVideo.srcObject = null;
 }
@@ -212,6 +290,7 @@ export function stopTranscript() {
 
 export function hangup(localVideo, remoteVideo) {
     pendingIce.length = 0;
+    stopTranscript();
     if (pc)
     {
         pc.ontrack = null;
@@ -226,11 +305,18 @@ export function hangup(localVideo, remoteVideo) {
             track.stop();
         localStream = null;
     }
-    remoteStream = null;
+    remoteAudioStream = null;
+    remoteVideoStream = null;
     if (localVideo)
         localVideo.srcObject = null;
     if (remoteVideo)
         remoteVideo.srcObject = null;
+    if (remoteAudio) {
+        remoteAudio.srcObject = null;
+        try { remoteAudio.pause(); } catch { /* already quiet */ }
+        try { remoteAudio.remove(); } catch { /* already gone */ }
+        remoteAudio = null;
+    }
     dotNet = null;
     endDuplexAudio();
 }

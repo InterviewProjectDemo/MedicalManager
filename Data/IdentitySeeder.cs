@@ -49,6 +49,8 @@ public static class IdentitySeeder
         await EnsurePrescriptionDispatchSchemaAsync(db);
         await EnsureMonitorColumnsAsync(db);
         await EnsureAppointmentReminderSchemaAsync(db);
+        // ToDoReminders FKs ToDoItems — create the parent table first.
+        await EnsureToDoItemsTableAsync(db);
         await EnsureCareReminderSchemaAsync(db);
         await EnsureApplicationVoiceSchemaAsync(db);
 
@@ -71,15 +73,6 @@ public static class IdentitySeeder
         try
         {
             await EnsureDashboardLayoutsTableAsync(db);
-        }
-        catch (Exception)
-        {
-            // Table may already exist from EnsureCreated or a prior migration.
-        }
-
-        try
-        {
-            await EnsureToDoItemsTableAsync(db);
         }
         catch (Exception)
         {
@@ -933,6 +926,8 @@ public static class IdentitySeeder
             CREATE UNIQUE INDEX IF NOT EXISTS "IX_MedicationReminders_UserId_ScheduledDate_TimeSlot"
             ON "MedicationReminders" ("UserId", "ScheduledDate", "TimeSlot");
             """);
+        // No FK here: older local DBs may not have ToDoItems yet when this
+        // bootstrap runs. Migrations own the real constraint when the table exists.
         await db.Database.ExecuteSqlRawAsync(
             """
             CREATE TABLE IF NOT EXISTS "ToDoReminders" (
@@ -945,8 +940,7 @@ public static class IdentitySeeder
                 "LastAttemptAt" timestamp without time zone NULL,
                 "SentAt" timestamp without time zone NULL,
                 "ProviderMessageId" text NULL,
-                "Detail" text NULL,
-                CONSTRAINT "FK_ToDoReminders_ToDoItems_ToDoItemId" FOREIGN KEY ("ToDoItemId") REFERENCES "ToDoItems" ("Id") ON DELETE CASCADE
+                "Detail" text NULL
             );
             """);
         await db.Database.ExecuteSqlRawAsync(
