@@ -451,8 +451,14 @@ class VoicemailAudioProcessor {
                 try {
                     await this.context.resume();
                 } catch {
-                    // The call can still connect. The fallback stays disarmed until resume works.
+                    // Fall through: a suspended graph publishes silence.
                 }
+            }
+            // If the context never starts, send the raw mic stream instead of
+            // a silent MediaStreamDestination — otherwise peers hear nothing.
+            if (this.context.state === "suspended") {
+                await this.destroyProcessedStream();
+                return stream;
             }
             this.micSource = this.context.createMediaStreamSource(stream);
             this.micGain = this.context.createGain();

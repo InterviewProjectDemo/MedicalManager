@@ -256,13 +256,22 @@
     function beginCallSession() {
         callSessionDepth += 1;
         setAudioSession("play-and-record");
+        // Wake-word / guide SpeechRecognition must release the mic so WebRTC
+        // and Twilio can publish live audio to other peers.
+        try {
+            document.dispatchEvent(new CustomEvent("mm-voice-exclusive", { detail: { depth: callSessionDepth } }));
+        } catch (e) { /* ignore */ }
     }
 
     function endCallSession() {
         if (callSessionDepth > 0)
             callSessionDepth -= 1;
-        if (callSessionDepth === 0)
+        if (callSessionDepth === 0) {
             setAudioSession("playback");
+            try {
+                document.dispatchEvent(new CustomEvent("mm-voice-shared"));
+            } catch (e) { /* ignore */ }
+        }
     }
 
     function applyRoute(outputId) {

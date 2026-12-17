@@ -250,6 +250,26 @@ export function yieldGuideMic() {
     stopSession();
 }
 
+let wakePausedForCall = false;
+
+function pauseWakeForExclusiveVoice() {
+    if (!wakeOn && !wakeRec && !wakeStream && !sessionOn)
+        return;
+    wakePausedForCall = wakeOn || wakePausedForCall;
+    stopWake();
+    stopSession();
+}
+
+function resumeWakeAfterExclusiveVoice() {
+    if (!wakePausedForCall || !wakeRef)
+        return;
+    wakePausedForCall = false;
+    startWake(wakeRef);
+}
+
+document.addEventListener("mm-voice-exclusive", pauseWakeForExclusiveVoice);
+document.addEventListener("mm-voice-shared", resumeWakeAfterExclusiveVoice);
+
 export function speakGoodbye(dotNetRef) {
     const token = ++speakToken;
     guideSpeaking = false;
