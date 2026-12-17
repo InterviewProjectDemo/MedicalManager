@@ -198,13 +198,18 @@
         });
     }
 
-    function mediaConstraint(extra, deviceId) {
+    function mediaConstraint(extra, deviceId, kind) {
         if (!extra)
             return false;
-        if (deviceId === "facing:user")
-            return { facingMode: "user" };
-        if (deviceId === "facing:environment")
-            return { facingMode: "environment" };
+        // facing:* ids are cameras only; never apply them to the microphone.
+        if (kind === "video") {
+            if (deviceId === "facing:user")
+                return { facingMode: "user" };
+            if (deviceId === "facing:environment")
+                return { facingMode: "environment" };
+        } else if (deviceId && String(deviceId).indexOf("facing:") === 0) {
+            deviceId = "";
+        }
         var base = typeof extra === "object" ? Object.assign({}, extra) : {};
         if (deviceId) {
             base.deviceId = { ideal: deviceId };
@@ -218,9 +223,12 @@
             return Promise.reject(new Error("This browser cannot use a microphone or camera."));
         var selection = read();
         requested = requested || {};
+        // Mic capture while speakers may also play (visits, calls, voice prompts).
+        if (requested.audio)
+            setAudioSession("play-and-record");
         var constraints = {
-            audio: mediaConstraint(requested.audio, selection.audioInputId),
-            video: mediaConstraint(requested.video, selection.videoInputId)
+            audio: mediaConstraint(requested.audio, selection.audioInputId, "audio"),
+            video: mediaConstraint(requested.video, selection.videoInputId, "video")
         };
         return navigator.mediaDevices.getUserMedia(constraints).catch(function (error) {
             if (error && (error.name === "NotAllowedError" || error.name === "SecurityError"))
@@ -232,12 +240,36 @@
         });
     }
 
+    /* playback is fine for TTS and help clips. WebRTC / phone calls need
+       play-and-record so the mic keeps sending while remote audio plays.
+       Never downgrade an active call session back to playback-only. */
+    var callSessionDepth = 0;
+
+    function setAudioSession(type) {
+        try {
+            if (!navigator.audioSession || navigator.audioSession.type === type)
+                return;
+            navigator.audioSession.type = type;
+        } catch (e) { /* this browser has no audio session */ }
+    }
+
+    function beginCallSession() {
+        callSessionDepth += 1;
+        setAudioSession("play-and-record");
+    }
+
+    function endCallSession() {
+        if (callSessionDepth > 0)
+            callSessionDepth -= 1;
+        if (callSessionDepth === 0)
+            setAudioSession("playback");
+    }
+
     function applyRoute(outputId) {
         var id = outputId === undefined || outputId === null ? read().audioOutputId : String(outputId);
-        try {
-            if (navigator.audioSession && navigator.audioSession.type !== "playback")
-                navigator.audioSession.type = "playback";
-        } catch (e) { /* this phone keeps its current speaker route */ }
+        // Speaker routing must not demote a live duplex/mic session to playback-only.
+        if (callSessionDepth > 0)
+            setAudioSession("play-and-record");
         return id;
     }
 
@@ -517,6 +549,8 @@
         openStream: openStream,
         applySink: applySink,
         applyContext: applyContext,
+        beginCallSession: beginCallSession,
+        endCallSession: endCallSession,
         testSpeaker: testSpeaker,
         startPreview: startPreview,
         stopPreview: stopPreview,

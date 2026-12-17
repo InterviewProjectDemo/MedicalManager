@@ -57,6 +57,7 @@ export async function startFamilyCall(token, ticket, dotNetRef) {
     const Twilio = await loadSdk();
     endFamilyCall();
     const mine = generation;
+    window.mmDevices?.beginCallSession?.();
     const twilioDevice = new Twilio.Device(token, {
         closeProtection: true,
         codecPreferences: ["opus", "pcmu"]
@@ -179,6 +180,7 @@ export function endFamilyCall() {
             // The device is already gone.
         }
     }
+    window.mmDevices?.endCallSession?.();
 }
 
 function stopWatch() {
@@ -554,8 +556,10 @@ class VoicemailAudioProcessor {
             return true;
         } catch {
             return false;
-        } finally {
-            if (!played && this.micGain && this.context && this.context.state !== "closed")
+        }         finally {
+            // Always restore the mic after the voicemail sentence. Leaving gain at 0
+            // would keep the caller silent if the call stays open.
+            if (this.micGain && this.context && this.context.state !== "closed")
                 this.micGain.gain.setValueAtTime(previous, this.context.currentTime);
         }
     }
