@@ -22,6 +22,16 @@
         }
     </div>
 
+    @if (Id is null)
+    {
+        <div class="bp-upload-launch">
+            <div>
+                <strong>Have a file of readings?</strong>
+                <p>Upload one file, or a whole folder of the same type. The assistant follows your notes and keeps the reading date and time. Each file can be up to 10 MB.</p>
+            </div>
+            <button type="button" class="btn btn-outline-primary" @onclick="() => _uploadOpen = true">Upload from file</button>
+        </div>
+    }
     <EditForm Model="model" OnValidSubmit="Save" class="form-card">
         <DataAnnotationsValidator />
         <ValidationSummary />
@@ -49,6 +59,10 @@
         </div>
         <div class="form-actions">
             <button type="submit" class="btn btn-warning text-white" disabled="@_overwritePending">Save</button>
+            @if (Id is null)
+            {
+                <button type="button" class="btn btn-outline-primary" @onclick="() => _uploadOpen = true">Upload from file</button>
+            }
             <a class="btn btn-outline-secondary" href="@Back">Cancel</a>
             @if (Id is not null)
             {
@@ -58,6 +72,10 @@
     </EditForm>
 }
 
+<SugarUploadModal @bind-Visible="_uploadOpen"
+                  PatientUserId="@scope?.PatientId"
+                  Imported="OnImported" />
+
 @code {
     [Parameter] public int? Id { get; set; }
     [SupplyParameterFromQuery] public string? PatientUserId { get; set; }
@@ -66,6 +84,7 @@
     private ReadingOverwrite? _overwrite;
     private bool _overwritePending;
     private IReadOnlyList<string> _noteSuggestions = [];
+    private bool _uploadOpen;
     private string Back => CareLinks.To("sugar", PatientUserId);
     private bool CanOverwrite => model is not null && !OverwriteNote.IsOverwrite(model.Notes);
 
@@ -110,6 +129,8 @@
         await Records.SaveSugarAsync(model);
         Nav.NavigateTo(Back);
     }
+
+    private Task OnImported(string _) => Task.CompletedTask;
 
     private async Task Delete()
     {

@@ -8,6 +8,8 @@ marketing
 **/obj/
 artifacts
 tools
+tmp-bp-upload
+tmp-sugar-upload
 .env
 .env.example
 **/*.user

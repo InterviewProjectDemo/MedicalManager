@@ -10,22 +10,34 @@
 
   <ItemGroup>
     <None Update="Data\app.db" CopyToOutputDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+    <None Update="tessdata\eng.traineddata" CopyToOutputDirectory="PreserveNewest" />
     <Compile Remove="tools/**" />
     <Content Remove="tools/**" />
     <None Remove="tools/**" />
+    <Compile Remove="tmp-bp-upload/**" />
+    <Content Remove="tmp-bp-upload/**" />
+    <None Remove="tmp-bp-upload/**" />
+    <Compile Remove="tmp-sugar-upload/**" />
+    <Content Remove="tmp-sugar-upload/**" />
+    <None Remove="tmp-sugar-upload/**" />
   </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="AWSSDK.PinpointSMSVoiceV2" Version="4.0.102.2" />
     <PackageReference Include="AWSSDK.Polly" Version="4.0.101.1" />
+    <PackageReference Include="ExcelDataReader" Version="3.9.0" />
+    <PackageReference Include="ExcelDataReader.DataSet" Version="3.9.0" />
     <PackageReference Include="Microsoft.AspNetCore.Diagnostics.EntityFrameworkCore" Version="10.0.6" />
     <PackageReference Include="Microsoft.AspNetCore.Identity.EntityFrameworkCore" Version="10.0.6" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.6" />
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.0" />
+    <PackageReference Include="PDFtoImage" Version="6.1.0" />
     <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="3.0.0" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.6" PrivateAssets="all" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Tools" Version="10.0.6" />
     <PackageReference Include="MailKit" Version="4.18.0" />
+    <PackageReference Include="Tesseract" Version="5.2.0" />
+    <PackageReference Include="UglyToad.PdfPig" Version="1.7.0-custom-5" />
   </ItemGroup>
 
 </Project>

@@ -724,6 +724,38 @@ article.content > .home-mark {
 
 .entry-window h2 { margin: 0.1rem 0 0; font-size: 1.35rem; }
 
+.bp-import-banner {
+    margin: 0 0 0.8rem;
+    padding: 0.7rem 0.9rem;
+    border-radius: 14px;
+    background: #e8f8ef;
+    color: #1e7a45;
+}
+
+.bp-upload-launch {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.8rem;
+    margin: 0 0 1rem;
+    padding: 0.8rem 0.9rem;
+    border: 1px solid #d7e3f0;
+    border-radius: 16px;
+    background: #f5f9ff;
+}
+
+.bp-upload-launch p {
+    margin: 0.15rem 0 0;
+    color: #667085;
+    font-size: 0.9rem;
+}
+
+.bp-upload-launch .btn { white-space: nowrap; }
+
+@media (max-width: 640px) {
+    .bp-upload-launch { flex-direction: column; align-items: stretch; }
+}
+
 .entry-close {
     border: 0;
     background: #f2f4f7;

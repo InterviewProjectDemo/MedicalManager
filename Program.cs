@@ -1,3 +1,4 @@
+using System.Text;
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.HttpOverrides;
@@ -10,6 +11,8 @@ using MedicalManager.Components.Widgets;
 using MedicalManager.Data;
 using MedicalManager.Data.Notifications;
 using MedicalManager.Data.Security;
+
+Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -37,7 +40,7 @@ builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents()
     .AddHubOptions(options =>
     {
-        options.MaximumReceiveMessageSize = 512 * 1024;
+        options.MaximumReceiveMessageSize = 20 * 1024 * 1024;
     });
 
 builder.Services.AddCascadingAuthenticationState();
@@ -190,6 +193,18 @@ builder.Services.AddHttpClient("ResourceSearch", client =>
 builder.Services.AddScoped<MedicationResearchService>();
 builder.Services.AddScoped<ResourceSearchService>();
 builder.Services.AddScoped<ProfilePhotoService>();
+builder.Services.AddHttpClient("BloodPressureImport", client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(20);
+    client.DefaultRequestHeaders.UserAgent.ParseAdd("MedicalManager/1.0 (blood-pressure-import)");
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+builder.Services.AddScoped<BloodPressureImportService>();
+builder.Services.AddHttpClient("SugarImport", client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(20);
+    client.DefaultRequestHeaders.UserAgent.ParseAdd("MedicalManager/1.0 (blood-sugar-import)");
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+builder.Services.AddScoped<SugarImportService>();
 builder.Services.AddScoped<DashboardLayoutService>();
 
 builder.Services.Configure<NotificationOptions>(builder.Configuration.GetSection(NotificationOptions.SectionName));

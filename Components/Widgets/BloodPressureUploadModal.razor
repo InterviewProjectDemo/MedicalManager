@@ -1,0 +1,891 @@
+@inject BloodPressureImportService Import
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+@if (Visible)
+{
+    <div class="bp-upload-host">
+        <div @ref="_panel"
+             class="bp-upload-window @_frame"
+             role="dialog"
+             aria-modal="false"
+             aria-labelledby="bp-upload-title"
+             tabindex="-1"
+             @onkeydown="OnKey">
+            <div class="bp-upload-bar" data-upload-grip>
+                <div>
+                    <p class="bp-kicker">Blood pressure</p>
+                    <h2 id="bp-upload-title">Upload from file</h2>
+                    <p class="muted mb-0">Write the instruction or notes first. The assistant follows those notes for one file or every matching file in a folder. Each file can be up to 10 MB. Drag this bar to move the window.</p>
+                </div>
+                <div class="bp-upload-actions">
+                    <button type="button" class="window-fit" title="Full screen" aria-label="Full screen" @onclick="FullWindow">
+                        <span class="studio-float-glyph is-full" aria-hidden="true"></span>
+                    </button>
+                    <button type="button" class="window-fit" title="Reduce size" aria-label="Reduce size" @onclick="ReduceWindow">
+                        <span class="studio-float-glyph is-reduce" aria-hidden="true"></span>
+                    </button>
+                    <button type="button" class="entry-close" aria-label="Close upload" @onclick="CloseAsync">&times;</button>
+                </div>
+            </div>
+
+            <div class="bp-upload-body">
+                <label class="form-label" for="bp-upload-instruction">Instruction or notes for the assistant</label>
+                <textarea id="bp-upload-instruction"
+                          @ref="_instructionBox"
+                          class="form-control bp-upload-instruction"
+                          rows="3"
+                          maxlength="800"
+                          placeholder="Example: This is an Omron export. Use SYS as systolic, DIA as diastolic, and Date plus Time. Dates are MM/DD/YYYY. The entry note section should start with text: Dialysis Session: <Submitted by reference>. Put the comments in the Notes field."
+                          @bind="_instruction"
+                          @bind:event="oninput"
+                          @bind:after="SavePromptAsync"></textarea>
+                <div class="bp-upload-saved-row">
+                    <p class="bp-upload-help mb-0">These notes stay saved if this window closes, so you do not have to type them again. The assistant uses them as the upload prompt for one file or for every file in a folder. Include column names, date format, what the Notes field should start with, and the reading date and time if the file does not show them. The upload time is never used as the reading time.</p>
+                    @if (!string.IsNullOrWhiteSpace(_instruction))
+                    {
+                        <button type="button" class="btn btn-link bp-upload-clear" @onclick="ClearPromptAsync">Clear saved notes</button>
+                    }
+                </div>
+                @if (!string.IsNullOrWhiteSpace(_instruction))
+                {
+                    <p class="bp-upload-saved" role="status">Notes saved. They will still be here if this window closes.</p>
+                }
+
+                <p class="form-label mb-2">Where are the readings?</p>
+                <div class="bp-upload-sources" role="tablist" aria-label="File source">
+                    @foreach (var source in Sources)
+                    {
+                        <button type="button"
+                                class="bp-upload-source @(_source == source.Id ? "is-on" : null)"
+                                role="tab"
+                                aria-selected="@(_source == source.Id)"
+                                @onclick="() => ChooseSource(source.Id)">
+                            <strong>@source.Title</strong>
+                            <span>@source.Hint</span>
+                        </button>
+                    }
+                </div>
+
+                @if (_source == "computer")
+                {
+                    <div class="bp-upload-panel">
+                        <div class="row g-3">
+                            <div class="col-md-7">
+                                <label class="form-label" for="bp-upload-location">File location</label>
+                                <input id="bp-upload-location" class="form-control" @bind="_location" @bind:event="oninput" placeholder="C:\Users\...\Downloads\bp-readings.pdf" />
+                            </div>
+                            <div class="col-md-5">
+                                <label class="form-label" for="bp-upload-name">File name</label>
+                                <input id="bp-upload-name" class="form-control" @bind="_fileName" @bind:event="oninput" placeholder="bp-readings.csv" />
+                            </div>
+                        </div>
+                        <div class="bp-upload-browse">
+                            <label class="btn btn-outline-primary bp-upload-file-btn">
+                                Browse to the file
+                                <InputFile OnChange="OnFileSelected" accept="@Accept" class="bp-upload-file-input" />
+                            </label>
+                            <span class="muted">@FileStatus</span>
+                        </div>
+                        <p class="bp-upload-help">Type the full file location and the assistant will open that file. PNG, PDF, Excel, Word, CSV, and other common types are supported, up to 10 MB.</p>
+                    </div>
+                }
+                else if (_source == "cloud")
+                {
+                    <div class="bp-upload-panel">
+                        <p class="bp-upload-help">Open a cloud folder that is synced on this computer, or paste a share link from Google Drive, OneDrive, Dropbox, or another cloud.</p>
+                        <div class="bp-upload-cloud-row">
+                            <label class="btn btn-outline-primary bp-upload-file-btn">
+                                Google Drive
+                                <InputFile OnChange="OnFileSelected" accept="@Accept" class="bp-upload-file-input" />
+                            </label>
+                            <label class="btn btn-outline-primary bp-upload-file-btn">
+                                OneDrive
+                                <InputFile OnChange="OnFileSelected" accept="@Accept" class="bp-upload-file-input" />
+                            </label>
+                            <label class="btn btn-outline-primary bp-upload-file-btn">
+                                Dropbox
+                                <InputFile OnChange="OnFileSelected" accept="@Accept" class="bp-upload-file-input" />
+                            </label>
+                            <label class="btn btn-outline-secondary bp-upload-file-btn">
+                                Other cloud folder
+                                <InputFile OnChange="OnFileSelected" accept="@Accept" class="bp-upload-file-input" />
+                            </label>
+                        </div>
+                        <div class="row g-3 mt-1">
+                            <div class="col-12">
+                                <label class="form-label" for="bp-upload-cloud-link">Cloud file location or share link</label>
+                                <input id="bp-upload-cloud-link" class="form-control" @bind="_location" @bind:event="oninput" placeholder="https://drive.google.com/... or OneDrive / Dropbox link" />
+                            </div>
+                            <div class="col-md-6">
+                                <label class="form-label" for="bp-upload-cloud-name">File name</label>
+                                <input id="bp-upload-cloud-name" class="form-control" @bind="_fileName" @bind:event="oninput" placeholder="Optional" />
+                            </div>
+                        </div>
+                        <p class="muted mt-2 mb-0">@FileStatus</p>
+                    </div>
+                }
+                else if (_source == "link")
+                {
+                    <div class="bp-upload-panel">
+                        <div class="row g-3">
+                            <div class="col-12">
+                                <label class="form-label" for="bp-upload-link">File location (web or cloud link)</label>
+                                <input id="bp-upload-link" class="form-control" @bind="_location" @bind:event="oninput" placeholder="https://" />
+                            </div>
+                            <div class="col-md-6">
+                                <label class="form-label" for="bp-upload-link-name">File name</label>
+                                <input id="bp-upload-link-name" class="form-control" @bind="_fileName" @bind:event="oninput" placeholder="Optional" />
+                            </div>
+                        </div>
+                    </div>
+                }
+                else if (_source == "folder")
+                {
+                    <div class="bp-upload-panel">
+                        <p class="bp-upload-help">Select a folder or type the folder location. The assistant reads every matching file in that folder. If you give a date range, it uses the date in the file name when present, otherwise the file date. Leave the dates blank to read all files of the chosen type.</p>
+                        <div class="row g-3">
+                            <div class="col-12">
+                                <label class="form-label" for="bp-upload-folder">Folder location</label>
+                                <div class="bp-upload-folder-row">
+                                    <input id="bp-upload-folder" class="form-control" @bind="_location" @bind:event="oninput" placeholder="C:\Amma-Dialysis" />
+                                    <button type="button" class="btn btn-outline-primary" disabled="@_busy" @onclick="SelectFolderAsync">Select folder</button>
+                                </div>
+                            </div>
+                            <div class="col-md-6">
+                                <label class="form-label" for="bp-upload-folder-type">File type</label>
+                                <select id="bp-upload-folder-type" class="form-select" @bind="_folderType">
+                                    @foreach (var type in FolderTypes)
+                                    {
+                                        <option value="@type.Id">@type.Title</option>
+                                    }
+                                </select>
+                            </div>
+                            <div class="col-md-3">
+                                <label class="form-label" for="bp-upload-folder-from">From date</label>
+                                <input id="bp-upload-folder-from" type="date" class="form-control" @bind="_filesFrom" />
+                            </div>
+                            <div class="col-md-3">
+                                <label class="form-label" for="bp-upload-folder-to">To date</label>
+                                <input id="bp-upload-folder-to" type="date" class="form-control" @bind="_filesTo" />
+                            </div>
+                        </div>
+                        <p class="bp-upload-help mb-0">@FolderStatus</p>
+                    </div>
+                }
+                else
+                {
+                    <div class="bp-upload-panel">
+                        <label class="form-label" for="bp-upload-where">Where to get the file from</label>
+                        <textarea id="bp-upload-where"
+                                  class="form-control"
+                                  rows="3"
+                                  maxlength="600"
+                                  placeholder="Example: The CSV is in Downloads from the clinic portal. Or: photo of the paper log in Google Drive named BP-December."
+                                  @bind="_sourceNotes"
+                                  @bind:event="oninput"></textarea>
+                        <div class="row g-3 mt-1">
+                            <div class="col-md-7">
+                                <label class="form-label" for="bp-upload-described-location">File location, if you have it</label>
+                                <input id="bp-upload-described-location" class="form-control" @bind="_location" @bind:event="oninput" placeholder="Link, folder, or app name" />
+                            </div>
+                            <div class="col-md-5">
+                                <label class="form-label" for="bp-upload-described-name">File name</label>
+                                <input id="bp-upload-described-name" class="form-control" @bind="_fileName" @bind:event="oninput" />
+                            </div>
+                        </div>
+                        <div class="bp-upload-browse">
+                            <label class="btn btn-outline-primary bp-upload-file-btn">
+                                Browse if the file is already here
+                                <InputFile OnChange="OnFileSelected" accept="@Accept" class="bp-upload-file-input" />
+                            </label>
+                            <span class="muted">@FileStatus</span>
+                        </div>
+                    </div>
+                }
+
+                <div @ref="_pasteZone" class="bp-upload-paste">
+                    <label class="form-label" for="bp-upload-paste">Or paste the file contents or a screenshot</label>
+                    <textarea id="bp-upload-paste"
+                              class="form-control"
+                              rows="3"
+                              placeholder="Paste CSV, JSON, readings, or a screenshot of the monitor or log"
+                              @bind="_pasted"
+                              @bind:event="oninput"></textarea>
+                    @if (!string.IsNullOrWhiteSpace(_pastePreview))
+                    {
+                        <div class="bp-upload-shot">
+                            <img src="@_pastePreview" alt="Pasted screenshot preview" />
+                            <span>Screenshot ready. Choose Read file.</span>
+                        </div>
+                    }
+                </div>
+
+                @if (!string.IsNullOrWhiteSpace(_error))
+                {
+                    <p class="validation-message mt-2" role="alert">@_error</p>
+                }
+                else if (!string.IsNullOrWhiteSpace(_status))
+                {
+                    <p class="bp-upload-status mt-2" role="status">@_status</p>
+                }
+
+                @if (_busy && _progressTotal > 0)
+                {
+                    <div class="bp-upload-progress" role="status">
+                        <div class="bp-upload-progress-track">
+                            <div class="bp-upload-progress-bar" style="width: @ProgressPercent%"></div>
+                        </div>
+                        <p class="mb-0">@_progressMessage</p>
+                    </div>
+                }
+
+                @if (_preview.Count > 0)
+                {
+                    <div class="bp-upload-preview">
+                        <div class="bp-upload-preview-head">
+                            <h3>Readings found</h3>
+                            <p class="muted mb-0">@FilteredPreview.Count of @_preview.Count shown</p>
+                        </div>
+                        <div class="bp-upload-preview-filters">
+                            <div>
+                                <label class="form-label" for="bp-preview-from">From date</label>
+                                <input id="bp-preview-from" type="date" class="form-control" @bind="_previewFrom" @bind:after="ResetPreviewPage" />
+                            </div>
+                            <div>
+                                <label class="form-label" for="bp-preview-to">To date</label>
+                                <input id="bp-preview-to" type="date" class="form-control" @bind="_previewTo" @bind:after="ResetPreviewPage" />
+                            </div>
+                            <button type="button" class="btn btn-outline-secondary" @onclick="ClearPreviewFilter">Clear dates</button>
+                        </div>
+                        @if (PreviewPages.Count > 1)
+                        {
+                            <div class="bp-upload-preview-tabs" role="tablist" aria-label="Readings found pages">
+                                @foreach (var tab in PreviewPages)
+                                {
+                                    <button type="button"
+                                            class="bp-upload-preview-tab @(_previewPage == tab.Index ? "is-on" : null)"
+                                            role="tab"
+                                            aria-selected="@(_previewPage == tab.Index)"
+                                            @onclick="() => _previewPage = tab.Index">
+                                        @tab.Label
+                                    </button>
+                                }
+                            </div>
+                        }
+                        <p class="bp-upload-preview-range">@CurrentPreviewPage.Label</p>
+                        <div class="table-card">
+                            <table class="table align-middle mb-0">
+                                <thead>
+                                    <tr>
+                                        <th>#</th>
+                                        <th>When</th>
+                                        <th>Reading</th>
+                                        <th>Pulse</th>
+                                        <th>Notes</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @foreach (var item in CurrentPreviewRows)
+                                    {
+                                        <tr>
+                                            <td>@item.Index</td>
+                                            <td>@item.Reading.RecordedAt.ToString("g")</td>
+                                            <td>@item.Reading.Systolic/@item.Reading.Diastolic mmHg</td>
+                                            <td>@(item.Reading.Pulse?.ToString() ?? "—")</td>
+                                            <td>@(string.IsNullOrWhiteSpace(item.Reading.Notes) ? "—" : item.Reading.Notes)</td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                        @if (FilteredPreview.Count == 0)
+                        {
+                            <p class="muted mt-2 mb-0">No readings match those dates. Clear the dates to see every reading that was found.</p>
+                        }
+                    </div>
+                }
+
+                @if (_importFinished)
+                {
+                    <p class="bp-upload-finished" role="status">@_importFinishedMessage</p>
+                }
+            </div>
+
+            <div class="form-actions bp-upload-foot">
+                <button type="button" class="btn btn-primary" disabled="@_busy" @onclick="ReadAsync">
+                    @(_busy && !_importing ? "Reading…" : _source == "folder" ? "Read folder" : "Read file")
+                </button>
+                <button type="button" class="btn btn-success" disabled="@(_busy || FilteredPreview.Count == 0)" @onclick="ImportAsync">
+                    @(_importing ? $"Importing {_progressCurrent} of {_progressTotal}…" : "Import readings")
+                </button>
+                <button type="button" class="btn btn-outline-secondary" disabled="@_busy" @onclick="CloseAsync">Cancel</button>
+            </div>
+            <div class="bp-upload-resize" data-upload-resize role="separator" aria-label="Resize upload window"></div>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public bool Visible { get; set; }
+    [Parameter] public EventCallback<bool> VisibleChanged { get; set; }
+    [Parameter] public string? PatientUserId { get; set; }
+    [Parameter] public EventCallback<string> Imported { get; set; }
+
+    private const string Accept = ".csv,.tsv,.txt,.json,.xml,.log,.md,.html,.htm,.rtf,.pdf,.png,.jpg,.jpeg,.webp,.gif,.bmp,.tif,.tiff,.xls,.xlsx,.xlsm,.doc,.docx,text/csv,text/plain,application/json,application/pdf,image/*,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+
+    private static readonly SourceOption[] Sources =
+    [
+        new("computer", "This computer", "Browse one file on this device"),
+        new("folder", "A folder", "Read matching files in a folder"),
+        new("cloud", "Cloud storage", "Drive, OneDrive, Dropbox, or a share link"),
+        new("link", "A link", "Paste the file location on the web"),
+        new("described", "Where to find it", "Tell us the place, app, or person")
+    ];
+
+    private static readonly FolderTypeOption[] FolderTypes =
+    [
+        new("all", "All supported types"),
+        new("png", "PNG pictures"),
+        new("jpg", "JPG pictures"),
+        new("image", "All pictures"),
+        new("pdf", "PDF"),
+        new("excel", "Excel"),
+        new("csv", "CSV or text"),
+        new("word", "Word")
+    ];
+
+    private ElementReference _panel;
+    private ElementReference _pasteZone;
+    private ElementReference _instructionBox;
+    private IJSObjectReference? _pasteModule;
+    private DotNetObjectReference<BloodPressureUploadModal>? _self;
+    private bool _pasteHooked;
+    private bool _promptHooked;
+    private bool _windowHooked;
+    private bool _focused;
+    private bool _opened;
+    private bool _busy;
+    private bool _importing;
+    private string _frame = "";
+    private string _source = "computer";
+    private string _instruction = "";
+    private string _location = "";
+    private string _fileName = "";
+    private string _folderType = "all";
+    private DateTime? _filesFrom;
+    private DateTime? _filesTo;
+    private DateTime? _previewFrom;
+    private DateTime? _previewTo;
+    private int _previewPage;
+    private string _sourceNotes = "";
+    private string _pasted = "";
+    private string? _error;
+    private string? _status;
+    private byte[]? _bytes;
+    private string? _contentType;
+    private byte[]? _pastedImage;
+    private string? _pastedImageType;
+    private string? _pastePreview;
+    private List<ImportedBloodPressureReading> _preview = [];
+    private int _progressCurrent;
+    private int _progressTotal;
+    private string _progressMessage = "";
+    private bool _importFinished;
+    private string _importFinishedMessage = "";
+    private const int PreviewPageSize = 10;
+
+    private List<ImportedBloodPressureReading> FilteredPreview =>
+        _preview
+            .Where(item => _previewFrom is not DateTime from || item.RecordedAt.Date >= from.Date)
+            .Where(item => _previewTo is not DateTime to || item.RecordedAt.Date <= to.Date)
+            .ToList();
+
+    private List<PreviewPage> PreviewPages
+    {
+        get
+        {
+            var count = FilteredPreview.Count;
+            if (count == 0)
+                return [new PreviewPage(0, "Readings 0–0")];
+
+            var pages = new List<PreviewPage>();
+            for (var start = 0; start < count; start += PreviewPageSize)
+            {
+                var end = Math.Min(start + PreviewPageSize, count);
+                pages.Add(new PreviewPage(pages.Count, $"Readings {start + 1}–{end}"));
+            }
+
+            return pages;
+        }
+    }
+
+    private PreviewPage CurrentPreviewPage
+    {
+        get
+        {
+            var pages = PreviewPages;
+            var index = Math.Clamp(_previewPage, 0, Math.Max(0, pages.Count - 1));
+            return pages[index];
+        }
+    }
+
+    private IEnumerable<(int Index, ImportedBloodPressureReading Reading)> CurrentPreviewRows
+    {
+        get
+        {
+            var filtered = FilteredPreview;
+            var start = CurrentPreviewPage.Index * PreviewPageSize;
+            return filtered
+                .Skip(start)
+                .Take(PreviewPageSize)
+                .Select((reading, offset) => (start + offset + 1, reading));
+        }
+    }
+
+    private int ProgressPercent =>
+        _progressTotal <= 0 ? 0 : Math.Clamp((int)Math.Round(100d * _progressCurrent / _progressTotal), 0, 100);
+
+    private string FileStatus =>
+        _bytes is { Length: > 0 }
+            ? $"Ready: {_fileName} ({FormatSize(_bytes.Length)})"
+            : !string.IsNullOrWhiteSpace(_location)
+                ? "The file at that location will be opened when you choose Read file."
+                : "No file chosen yet. You can browse, or type the file location.";
+
+    private string FolderStatus =>
+        string.IsNullOrWhiteSpace(_location)
+            ? "Select a folder or type the folder location, then choose Read folder."
+            : _filesFrom is null && _filesTo is null
+                ? "Every matching file in that folder will be read."
+                : "Only matching files in that date range will be read.";
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (Visible && !_opened)
+        {
+            _opened = true;
+            await RestorePromptAsync();
+        }
+
+        if (!Visible)
+            _opened = false;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (Visible && !_focused)
+        {
+            _focused = true;
+            try { await _panel.FocusAsync(); }
+            catch (Exception ex) when (ex is InvalidOperationException or JSException) { }
+        }
+
+        if (Visible && !_pasteHooked)
+        {
+            try
+            {
+                _pasteModule ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/bp-upload-paste.js");
+                _self ??= DotNetObjectReference.Create(this);
+                await _pasteModule.InvokeVoidAsync("attachPaste", _pasteZone, _self);
+                _pasteHooked = true;
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or JSException)
+            {
+            }
+        }
+
+        if (Visible && !_promptHooked)
+        {
+            try
+            {
+                _pasteModule ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/bp-upload-paste.js");
+                var saved = await _pasteModule.InvokeAsync<string>("attachPrompt", _instructionBox, PatientUserId);
+                if (string.IsNullOrWhiteSpace(_instruction) && !string.IsNullOrWhiteSpace(saved))
+                {
+                    _instruction = saved;
+                    StateHasChanged();
+                }
+                _promptHooked = true;
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or JSException)
+            {
+            }
+        }
+
+        if (Visible && !_windowHooked)
+        {
+            try
+            {
+                _pasteModule ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/bp-upload-paste.js");
+                _self ??= DotNetObjectReference.Create(this);
+                await _pasteModule.InvokeVoidAsync("attachWindow", _panel, _self);
+                _windowHooked = true;
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or JSException)
+            {
+            }
+        }
+
+        if (!Visible)
+        {
+            _focused = false;
+            _pasteHooked = false;
+            _promptHooked = false;
+            _windowHooked = false;
+        }
+    }
+
+    [JSInvokable]
+    public Task OnPasteImage(string base64, string contentType, string fileName)
+    {
+        try
+        {
+            var bytes = Convert.FromBase64String(base64);
+            if (bytes.Length == 0 || bytes.Length > BloodPressureImportService.MaxBytes)
+            {
+                _error = "Paste a screenshot up to 10 MB.";
+                return InvokeAsync(StateHasChanged);
+            }
+
+            _pastedImage = bytes;
+            _pastedImageType = string.IsNullOrWhiteSpace(contentType) ? "image/png" : contentType;
+            _pastePreview = $"data:{_pastedImageType};base64,{base64}";
+            _fileName = string.IsNullOrWhiteSpace(fileName) ? "screenshot.png" : fileName;
+            _status = "Screenshot pasted.";
+            _error = null;
+            _preview = [];
+        }
+        catch (FormatException)
+        {
+            _error = "That screenshot could not be read. Try paste again.";
+        }
+
+        return InvokeAsync(StateHasChanged);
+    }
+
+    private void ChooseSource(string source)
+    {
+        _source = source;
+        _error = null;
+    }
+
+    private async Task SelectFolderAsync()
+    {
+        _error = null;
+        try
+        {
+            var selected = await BloodPressureFolderPicker.PickAsync();
+            if (string.IsNullOrWhiteSpace(selected))
+                return;
+
+            _location = selected;
+            _status = $"Selected folder {selected}.";
+            _preview = [];
+            _importFinished = false;
+        }
+        catch (Exception)
+        {
+            _error = "The folder picker could not be opened. Type the folder location instead.";
+        }
+    }
+
+    private void ResetPreviewPage() => _previewPage = 0;
+
+    private void ClearPreviewFilter()
+    {
+        _previewFrom = null;
+        _previewTo = null;
+        _previewPage = 0;
+    }
+
+    private void ReportProgress(BloodPressureImportProgress progress)
+    {
+        if (!_busy || _importFinished)
+            return;
+
+        _progressCurrent = progress.Current;
+        _progressTotal = progress.Total;
+        _progressMessage = progress.Message;
+        _status = progress.Message;
+        _ = InvokeAsync(StateHasChanged);
+    }
+
+    private async Task OnFileSelected(InputFileChangeEventArgs e)
+    {
+        _error = null;
+        _status = null;
+        _preview = [];
+        var file = e.File;
+        if (file.Size <= 0 || file.Size > BloodPressureImportService.MaxBytes)
+        {
+            _error = "Choose a file up to 10 MB.";
+            return;
+        }
+
+        try
+        {
+            await using var stream = file.OpenReadStream(BloodPressureImportService.MaxBytes);
+            using var memory = new MemoryStream();
+            await stream.CopyToAsync(memory);
+            _bytes = memory.ToArray();
+            _contentType = file.ContentType;
+            _fileName = file.Name;
+            if (string.IsNullOrWhiteSpace(_location))
+                _location = file.Name;
+            _status = $"Selected {_fileName}.";
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException)
+        {
+            _bytes = null;
+            _error = "That file could not be read. Try Browse again.";
+        }
+    }
+
+    private async Task ReadAsync()
+    {
+        _busy = true;
+        _error = null;
+        _status = null;
+        _preview = [];
+        _previewPage = 0;
+        _importFinished = false;
+        _progressCurrent = 0;
+        _progressTotal = 0;
+        _progressMessage = "";
+        await InvokeAsync(StateHasChanged);
+        try
+        {
+            var folder = _source == "folder";
+            var progress = new Progress<BloodPressureImportProgress>(ReportProgress);
+            var preview = await Import.PreviewAsync(new BloodPressureImportRequest(
+                _instruction,
+                _source,
+                folder ? null : EmptyToNull(_fileName),
+                EmptyToNull(_location),
+                EmptyToNull(_sourceNotes),
+                folder ? null : EmptyToNull(_pasted),
+                folder ? null : _bytes,
+                folder ? null : _contentType,
+                folder ? null : _pastedImage,
+                folder ? null : _pastedImageType,
+                folder ? _folderType : null,
+                folder ? _filesFrom : null,
+                folder ? _filesTo : null),
+                progress: progress);
+
+            if (!string.IsNullOrWhiteSpace(preview.FileName))
+                _fileName = preview.FileName;
+            if (!string.IsNullOrWhiteSpace(preview.FileLocation))
+                _location = preview.FileLocation!;
+
+            _preview = preview.Readings.ToList();
+            if (_preview.Count == 0)
+                _error = preview.Warning ?? preview.Summary;
+            else
+                _status = preview.Summary;
+        }
+        catch (Exception)
+        {
+            _error = "The file could not be read. Try again, or paste the readings.";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task ImportAsync()
+    {
+        var batch = FilteredPreview;
+        if (string.IsNullOrWhiteSpace(PatientUserId) || batch.Count == 0)
+            return;
+
+        _busy = true;
+        _importing = true;
+        _importFinished = false;
+        _error = null;
+        _progressCurrent = 0;
+        _progressTotal = batch.Count;
+        _progressMessage = $"Importing 0 of {batch.Count} readings…";
+        _status = _progressMessage;
+        await InvokeAsync(StateHasChanged);
+        try
+        {
+            var progress = new Progress<BloodPressureImportProgress>(ReportProgress);
+            var result = await Import.ImportAsync(
+                PatientUserId,
+                batch,
+                instruction: _instruction,
+                sourceNotes: EmptyToNull(_sourceNotes),
+                progress: progress);
+            _importFinished = true;
+            _importFinishedMessage = result.Message;
+            _status = result.Message;
+            if (result.Saved == 0 && result.Updated == 0 && result.Skipped == 0)
+            {
+                _error = result.Message;
+                _importFinished = false;
+                return;
+            }
+
+            await Imported.InvokeAsync(result.Message);
+        }
+        catch (Exception)
+        {
+            _error = "The readings could not be saved. Try again.";
+            _importFinished = false;
+        }
+        finally
+        {
+            _busy = false;
+            _importing = false;
+        }
+    }
+
+    [JSInvokable]
+    public Task OnWindowMoved()
+    {
+        _frame = "";
+        return InvokeAsync(StateHasChanged);
+    }
+
+    private async Task FullWindow()
+    {
+        _frame = "is-full";
+        await ApplyFrameAsync();
+    }
+
+    private async Task ReduceWindow()
+    {
+        _frame = _frame == "is-full" ? "" : "is-reduced";
+        await ApplyFrameAsync();
+    }
+
+    private async Task ApplyFrameAsync()
+    {
+        try
+        {
+            _pasteModule ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/bp-upload-paste.js");
+            await _pasteModule.InvokeVoidAsync("setWindowFrame", _panel, _frame);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or JSException)
+        {
+        }
+    }
+
+    private async Task CloseAsync()
+    {
+        if (_busy) return;
+        await SavePromptAsync();
+        try
+        {
+            if (_windowHooked && _pasteModule is not null)
+                await _pasteModule.InvokeVoidAsync("detachWindow", _panel);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or JSException or JSDisconnectedException)
+        {
+        }
+        Reset();
+        await VisibleChanged.InvokeAsync(false);
+    }
+
+    private async Task RestorePromptAsync()
+    {
+        try
+        {
+            _pasteModule ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/bp-upload-paste.js");
+            var saved = await _pasteModule.InvokeAsync<string>("loadPrompt", PatientUserId);
+            if (!string.IsNullOrWhiteSpace(saved))
+                _instruction = saved;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or JSException)
+        {
+        }
+    }
+
+    private async Task SavePromptAsync()
+    {
+        try
+        {
+            _pasteModule ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/bp-upload-paste.js");
+            await _pasteModule.InvokeVoidAsync("savePrompt", PatientUserId, _instruction);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or JSException)
+        {
+        }
+    }
+
+    private async Task ClearPromptAsync()
+    {
+        _instruction = "";
+        try
+        {
+            _pasteModule ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/bp-upload-paste.js");
+            await _pasteModule.InvokeVoidAsync("clearPrompt", PatientUserId);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or JSException)
+        {
+        }
+    }
+
+    private void OnKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape")
+            _ = CloseAsync();
+    }
+
+    private void Reset()
+    {
+        _source = "computer";
+        _location = "";
+        _fileName = "";
+        _folderType = "all";
+        _filesFrom = null;
+        _filesTo = null;
+        _previewFrom = null;
+        _previewTo = null;
+        _previewPage = 0;
+        _sourceNotes = "";
+        _pasted = "";
+        _error = null;
+        _status = null;
+        _bytes = null;
+        _contentType = null;
+        _pastedImage = null;
+        _pastedImageType = null;
+        _pastePreview = null;
+        _preview = [];
+        _progressCurrent = 0;
+        _progressTotal = 0;
+        _progressMessage = "";
+        _importFinished = false;
+        _importFinishedMessage = "";
+        _frame = "";
+        _focused = false;
+        _pasteHooked = false;
+        _promptHooked = false;
+        _windowHooked = false;
+        _opened = false;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _self?.Dispose();
+        if (_pasteModule is not null)
+        {
+            try { await _pasteModule.DisposeAsync(); }
+            catch (JSException) { }
+        }
+    }
+
+    private static string? EmptyToNull(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    private static string FormatSize(int bytes) =>
+        bytes < 1024 ? $"{bytes} B" : bytes < 1024 * 1024 ? $"{bytes / 1024d:0.#} KB" : $"{bytes / (1024d * 1024d):0.#} MB";
+
+    private sealed record SourceOption(string Id, string Title, string Hint);
+    private sealed record FolderTypeOption(string Id, string Title);
+    private sealed record PreviewPage(int Index, string Label);
+}

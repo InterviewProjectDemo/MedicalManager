@@ -47,13 +47,17 @@
                     <span class="module-hint">Look through each number</span>
                 </span>
             </button>
+            @if (!string.IsNullOrWhiteSpace(_importMessage))
+            {
+                <p class="bp-import-banner" role="status">@_importMessage</p>
+            }
             @if (CanUpdate)
             {
                 <button type="button" class="module-window" @onclick="OpenAdd">
                     <span class="module-person"><FeatureScene Scene="entry" /></span>
                     <span>
                         <span class="module-title">Add reading</span>
-                        <span class="module-hint">Enter glucose and the type</span>
+                        <span class="module-hint">Enter glucose, or upload a file</span>
                     </span>
                 </button>
             }
@@ -206,6 +210,16 @@
                     <button type="button" class="entry-close" aria-label="Close" @onclick="CloseEntry">&times;</button>
                 </div>
             </div>
+            @if (model.Id == 0)
+            {
+                <div class="bp-upload-launch">
+                    <div>
+                        <strong>Have a file of readings?</strong>
+                        <p>Upload one file, or a whole folder of the same type. The assistant follows your notes and keeps the reading date and time. Each file can be up to 10 MB.</p>
+                    </div>
+                    <button type="button" class="btn btn-outline-primary" @onclick="OpenUpload">Upload from file</button>
+                </div>
+            }
             <EditForm Model="model" OnValidSubmit="Save" @key="_formKey">
                 <DataAnnotationsValidator />
                 <ValidationSummary />
@@ -233,6 +247,10 @@
                 </div>
                 <div class="form-actions">
                     <button type="submit" class="btn btn-warning text-white" disabled="@_overwritePending">Save</button>
+                    @if (model.Id == 0)
+                    {
+                        <button type="button" class="btn btn-outline-primary" @onclick="OpenUpload">Upload from file</button>
+                    }
                     <button type="button" class="btn btn-outline-secondary" @onclick="CloseEntry">Cancel</button>
                     @if (model.Id != 0)
                     {
@@ -243,6 +261,10 @@
         </div>
     </div>
 }
+
+<SugarUploadModal @bind-Visible="_uploadOpen"
+                  PatientUserId="@scope?.PatientId"
+                  Imported="OnImported" />
 
 @code {
     [Parameter] public string? PatientUserId { get; set; }
@@ -262,6 +284,8 @@
     private string? _openedCompose;
     private bool _graphOpen;
     private bool _reviewOpen;
+    private bool _uploadOpen;
+    private string? _importMessage;
 
     private DateOnly sugarMonth = FirstOfMonth(DateOnly.FromDateTime(DateTime.Today));
     private DateOnly sugarDay = DateOnly.FromDateTime(DateTime.Today);
@@ -479,6 +503,21 @@
         _entryOpen = false;
         _entryFrame = "";
         model = null;
+        _importMessage = null;
+    }
+
+    private void OpenUpload()
+    {
+        if (model is null || model.Id != 0) return;
+        _uploadOpen = true;
+    }
+
+    private async Task OnImported(string message)
+    {
+        _importMessage = message;
+        if (scope?.PatientId is string patientId)
+            earliestSugar = await Records.GetEarliestSugarDateAsync(patientId);
+        await ReloadAsync();
     }
 
     private void OnEntryKey(KeyboardEventArgs e)

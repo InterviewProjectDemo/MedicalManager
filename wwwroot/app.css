@@ -904,6 +904,19 @@ html, body {
 .btn-outline-teal:hover { background: #0f766e; color: #fff; }
 .btn-green { background: #27ae60; color: #fff; border: none; }
 .form-actions { display: flex; flex-wrap: wrap; gap: 0.6rem; margin-top: 1.2rem; }
+.bp-upload-launch {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.8rem;
+    margin: 0 0 1rem;
+    padding: 0.8rem 0.9rem;
+    border: 1px solid #d7e3f0;
+    border-radius: 16px;
+    background: #f5f9ff;
+    max-width: 820px;
+}
+.bp-upload-launch p { margin: 0.15rem 0 0; color: #667085; font-size: 0.9rem; }
 .form-card { max-width: 820px; }
 .table-card { overflow: auto; }
 
