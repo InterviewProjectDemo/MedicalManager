@@ -32,6 +32,16 @@ public sealed record BloodPressureImportPreview(
 
 public sealed record BloodPressureImportResult(int Saved, int Skipped, string Message, int Updated = 0);
 
+public sealed record UploadedFolderFile(string Name, DateTime LastModified, byte[] Bytes);
+
+public sealed class PickedFolderFile
+{
+    public int Index { get; set; }
+    public string Name { get; set; } = "";
+    public long Size { get; set; }
+    public long LastModified { get; set; }
+}
+
 public sealed record BloodPressureImportProgress(
     int Current,
     int Total,
@@ -116,6 +126,12 @@ public sealed class BloodPressureImportService(
         CancellationToken cancellationToken,
         IProgress<BloodPressureImportProgress>? progress = null)
     {
+        if (NeedsFolderPicker(request.FileLocation))
+        {
+            var choose = "That folder is on your computer. Use Select folder to choose it.";
+            return new BloodPressureImportPreview([], choose, choose, null, request.FileLocation);
+        }
+
         var folder = ResolveFolderPath(request.FileLocation);
         if (folder is null)
             return new BloodPressureImportPreview([], "Type the folder location, such as C:\\Amma-Dialysis.", "Type the folder location, such as C:\\Amma-Dialysis.", null, request.FileLocation);
@@ -207,6 +223,116 @@ public sealed class BloodPressureImportService(
         var summary = $"Found {readings.Count} {readingWord} in {read} {fileWord}. Review the dates, times, and numbers, then import.";
         var warning = warnings.Count == 0 ? null : string.Join(" ", warnings.Take(3));
         if (files.Count >= MaxFolderFiles)
+            warning = string.Join(" ", new[] { warning, $"Only the first {MaxFolderFiles} matching files were read." }.Where(value => !string.IsNullOrWhiteSpace(value)));
+        return new BloodPressureImportPreview(readings, summary, warning, null, folder);
+    }
+
+    public static bool FolderFileMatches(string fileName, DateTime lastWrite, string? fileType, DateTime? from, DateTime? to)
+    {
+        if (!MatchesFileType(fileName, fileType))
+            return false;
+        if (from is null && to is null)
+            return true;
+
+        var named = BloodPressureFileParser.FileNameDate(fileName);
+        var day = (named ?? lastWrite).Date;
+        if (from is DateTime start && day < start.Date)
+            return false;
+        if (to is DateTime end && day > end.Date)
+            return false;
+        return true;
+    }
+
+    public async Task<BloodPressureImportPreview> PreviewUploadedFolderAsync(
+        BloodPressureImportRequest request,
+        string? folderName,
+        IReadOnlyList<UploadedFolderFile> files,
+        CancellationToken cancellationToken = default,
+        IProgress<BloodPressureImportProgress>? progress = null)
+    {
+        var folder = string.IsNullOrWhiteSpace(folderName) ? "Selected folder" : folderName.Trim();
+        var matching = files
+            .Where(file => FolderFileMatches(file.Name, file.LastModified, request.FolderFileType, request.FilesFrom, request.FilesTo))
+            .OrderBy(file => BloodPressureFileParser.FileNameDate(file.Name) ?? file.LastModified)
+            .ThenBy(file => file.Name, StringComparer.OrdinalIgnoreCase)
+            .Take(MaxFolderFiles)
+            .ToList();
+
+        if (matching.Count == 0)
+        {
+            var empty = request.FilesFrom is not null || request.FilesTo is not null
+                ? "No files of that type were found in the folder for those dates. Clear the date range to read every matching file."
+                : "No files of that type were found in the folder. Choose another file type, or choose the folder again.";
+            return new BloodPressureImportPreview([], empty, empty, null, folder);
+        }
+
+        var readings = new List<ImportedBloodPressureReading>();
+        var warnings = new List<string>();
+        var read = 0;
+        var index = 0;
+        foreach (var file in matching)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            index++;
+            progress?.Report(new BloodPressureImportProgress(
+                index - 1,
+                matching.Count,
+                $"Reading file {index} of {matching.Count}: {file.Name}"));
+            await Task.Yield();
+            if (file.Bytes.Length <= 0 || file.Bytes.Length > MaxBytes)
+            {
+                warnings.Add($"{file.Name}: Choose a file up to 10 MB.");
+                continue;
+            }
+
+            var fileRequest = request with
+            {
+                SourceKind = "computer",
+                FileName = file.Name,
+                FileLocation = file.Name,
+                FileBytes = file.Bytes,
+                PastedText = null,
+                PastedImageBytes = null
+            };
+            var preview = await PreviewAsync(fileRequest, cancellationToken);
+            if (preview.Readings.Count == 0)
+            {
+                if (!string.IsNullOrWhiteSpace(preview.Warning))
+                    warnings.Add($"{file.Name}: {preview.Warning}");
+                continue;
+            }
+
+            read++;
+            readings.AddRange(preview.Readings);
+            if (!string.IsNullOrWhiteSpace(preview.Warning))
+                warnings.Add($"{file.Name}: {preview.Warning}");
+            progress?.Report(new BloodPressureImportProgress(
+                index,
+                matching.Count,
+                $"Read {index} of {matching.Count} files. Found {readings.Count} readings so far."));
+            await Task.Yield();
+        }
+
+        readings = readings
+            .GroupBy(item => (item.RecordedAt, item.Systolic, item.Diastolic, item.Pulse))
+            .Select(group => group.First())
+            .OrderBy(item => item.RecordedAt)
+            .Take(BloodPressureFileParser.MaxReadings)
+            .ToList();
+
+        if (readings.Count == 0)
+        {
+            var none = warnings.Count > 0
+                ? "No readings were found in the matching files. " + warnings[0]
+                : "No blood pressure readings were found in the matching files.";
+            return new BloodPressureImportPreview([], none, none, null, folder);
+        }
+
+        var fileWord = read == 1 ? "file" : "files";
+        var readingWord = readings.Count == 1 ? "reading" : "readings";
+        var summary = $"Found {readings.Count} {readingWord} in {read} {fileWord}. Review the dates, times, and numbers, then import.";
+        var warning = warnings.Count == 0 ? null : string.Join(" ", warnings.Take(3));
+        if (matching.Count >= MaxFolderFiles)
             warning = string.Join(" ", new[] { warning, $"Only the first {MaxFolderFiles} matching files were read." }.Where(value => !string.IsNullOrWhiteSpace(value)));
         return new BloodPressureImportPreview(readings, summary, warning, null, folder);
     }
@@ -434,6 +560,18 @@ public sealed class BloodPressureImportService(
     {
         var text = (value ?? "").Trim().TrimStart('.').ToLowerInvariant();
         return text is "png" or "jpg" or "jpeg" or "pdf" or "csv" or "excel" or "xls" or "xlsx" or "image" or "images" or "all" or "word" or "doc" or "docx" or "txt";
+    }
+
+    private static bool NeedsFolderPicker(string? location)
+    {
+        if (OperatingSystem.IsWindows())
+            return false;
+
+        var value = (location ?? "").Trim().Trim('"');
+        return value.Length >= 3
+            && char.IsLetter(value[0])
+            && value[1] == ':'
+            && (value[2] == '\\' || value[2] == '/');
     }
 
     private string? ResolveFolderPath(string? location)

@@ -257,6 +257,42 @@ export function attachPrompt(element, patientId, prefix) {
     return saved;
 }
 
+const folderFiles = [];
+
+export function attachFolderPicker(input, dotnet) {
+    if (!input || !dotnet || input.dataset.folderReady === "1") {
+        return;
+    }
+
+    input.dataset.folderReady = "1";
+    input.addEventListener("change", async () => {
+        const chosen = Array.from(input.files || []);
+        folderFiles.length = 0;
+        const topLevel = chosen.filter((file) => {
+            const relative = file.webkitRelativePath || file.name || "";
+            return relative.split("/").filter(Boolean).length <= 2;
+        });
+        folderFiles.push(...topLevel);
+        const folderName = ((chosen[0] && chosen[0].webkitRelativePath) || "").split("/").filter(Boolean)[0] || "Selected folder";
+        const meta = folderFiles.map((file, index) => ({
+            index,
+            name: file.name,
+            size: file.size,
+            lastModified: file.lastModified
+        }));
+        input.value = "";
+        await dotnet.invokeMethodAsync("OnFolderChosen", folderName, meta);
+    });
+}
+
+export function readFolderFile(index) {
+    return folderFiles[index] || null;
+}
+
+export function clearFolderFiles() {
+    folderFiles.length = 0;
+}
+
 export function attachPaste(element, dotnet) {
     if (!element || element.dataset.bpPasteReady === "1") {
         return;

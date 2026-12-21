@@ -149,7 +149,10 @@
                                 <label class="form-label" for="sugar-upload-folder">Folder location</label>
                                 <div class="bp-upload-folder-row">
                                     <input id="sugar-upload-folder" class="form-control" @bind="_location" @bind:event="oninput" placeholder="C:\Glucose" />
-                                    <button type="button" class="btn btn-outline-primary" disabled="@_busy" @onclick="SelectFolderAsync">Select folder</button>
+                                    <label class="btn btn-outline-primary bp-upload-file-btn @(_busy ? "disabled" : null)">
+                                        Select folder
+                                        <input @ref="_folderPick" type="file" webkitdirectory multiple disabled="@_busy" class="bp-upload-file-input" />
+                                    </label>
                                 </div>
                             </div>
                             <div class="col-md-6">
@@ -360,6 +363,7 @@
     private ElementReference _panel;
     private ElementReference _pasteZone;
     private ElementReference _instructionBox;
+    private ElementReference _folderPick;
     private IJSObjectReference? _pasteModule;
     private DotNetObjectReference<SugarUploadModal>? _self;
     private bool _pasteHooked;
@@ -375,6 +379,9 @@
     private string _location = "";
     private string _fileName = "";
     private string _folderType = "all";
+    private bool _folderPicked;
+    private string _pickedFolderName = "";
+    private PickedFolderFile[] _pickedFiles = [];
     private DateTime? _filesFrom;
     private DateTime? _filesTo;
     private DateTime? _previewFrom;
@@ -529,6 +536,19 @@
             }
         }
 
+        if (Visible && _source == "folder")
+        {
+            try
+            {
+                _pasteModule ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/bp-upload-paste.js");
+                _self ??= DotNetObjectReference.Create(this);
+                await _pasteModule.InvokeVoidAsync("attachFolderPicker", _folderPick, _self);
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or JSException)
+            {
+            }
+        }
+
         if (!Visible)
         {
             _focused = false;
@@ -536,6 +556,22 @@
             _promptHooked = false;
             _windowHooked = false;
         }
+    }
+
+    [JSInvokable]
+    public Task OnFolderChosen(string folderName, PickedFolderFile[] files)
+    {
+        _folderPicked = true;
+        _pickedFolderName = string.IsNullOrWhiteSpace(folderName) ? "Selected folder" : folderName;
+        _pickedFiles = files ?? [];
+        _location = _pickedFolderName;
+        _preview = [];
+        _importFinished = false;
+        _error = null;
+        _status = _pickedFiles.Length == 1
+            ? $"Selected folder {_pickedFolderName} with 1 file."
+            : $"Selected folder {_pickedFolderName} with {_pickedFiles.Length} files.";
+        return InvokeAsync(StateHasChanged);
     }
 
     [JSInvokable]
@@ -572,26 +608,6 @@
         _error = null;
     }
 
-    private async Task SelectFolderAsync()
-    {
-        _error = null;
-        try
-        {
-            var selected = await BloodPressureFolderPicker.PickAsync();
-            if (string.IsNullOrWhiteSpace(selected))
-                return;
-
-            _location = selected;
-            _status = $"Selected folder {selected}.";
-            _preview = [];
-            _importFinished = false;
-        }
-        catch (Exception)
-        {
-            _error = "The folder picker could not be opened. Type the folder location instead.";
-        }
-    }
-
     private void ResetPreviewPage() => _previewPage = 0;
 
     private void ClearPreviewFilter()
@@ -612,6 +628,33 @@
         _status = progress.Message;
         _ = InvokeAsync(StateHasChanged);
     }
+
+    private async Task<List<UploadedFolderFile>> ReadPickedFolderAsync()
+    {
+        var uploaded = new List<UploadedFolderFile>();
+        _pasteModule ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/bp-upload-paste.js");
+        foreach (var file in _pickedFiles)
+        {
+            if (file.Size <= 0 || file.Size > SugarImportService.MaxBytes)
+            {
+                uploaded.Add(new UploadedFolderFile(file.Name, FolderFileTime(file.LastModified), []));
+                continue;
+            }
+
+            var streamRef = await _pasteModule.InvokeAsync<IJSStreamReference>("readFolderFile", file.Index);
+            await using var stream = await streamRef.OpenReadStreamAsync(SugarImportService.MaxBytes);
+            using var memory = new MemoryStream();
+            await stream.CopyToAsync(memory);
+            uploaded.Add(new UploadedFolderFile(file.Name, FolderFileTime(file.LastModified), memory.ToArray()));
+        }
+
+        return uploaded;
+    }
+
+    private static DateTime FolderFileTime(long lastModified) =>
+        lastModified > 0
+            ? DateTimeOffset.FromUnixTimeMilliseconds(lastModified).LocalDateTime
+            : DateTime.MinValue;
 
     private async Task OnFileSelected(InputFileChangeEventArgs e)
     {
@@ -660,7 +703,7 @@
         {
             var folder = _source == "folder";
             var progress = new Progress<SugarImportProgress>(ReportProgress);
-            var preview = await Import.PreviewAsync(new SugarImportRequest(
+            var request = new SugarImportRequest(
                 _instruction,
                 _source,
                 folder ? null : EmptyToNull(_fileName),
@@ -673,12 +716,14 @@
                 folder ? null : _pastedImageType,
                 folder ? _folderType : null,
                 folder ? _filesFrom : null,
-                folder ? _filesTo : null),
-                progress: progress);
+                folder ? _filesTo : null);
+            var preview = folder && _folderPicked && string.Equals(_location, _pickedFolderName, StringComparison.Ordinal)
+                ? await Import.PreviewUploadedFolderAsync(request, _pickedFolderName, await ReadPickedFolderAsync(), progress: progress)
+                : await Import.PreviewAsync(request, progress: progress);
 
             if (!string.IsNullOrWhiteSpace(preview.FileName))
                 _fileName = preview.FileName;
-            if (!string.IsNullOrWhiteSpace(preview.FileLocation))
+            if (!folder && !string.IsNullOrWhiteSpace(preview.FileLocation))
                 _location = preview.FileLocation!;
 
             _preview = preview.Readings.ToList();
@@ -843,6 +888,9 @@
         _location = "";
         _fileName = "";
         _folderType = "all";
+        _folderPicked = false;
+        _pickedFolderName = "";
+        _pickedFiles = [];
         _filesFrom = null;
         _filesTo = null;
         _previewFrom = null;
