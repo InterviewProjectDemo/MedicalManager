@@ -442,7 +442,7 @@ public static class BloodPressureFileParser
         var before = body[start..index];
         var match = Regex.Match(
             before,
-            @"Submitted\s+(?:by\s+)?(?<who>[A-Za-z][A-Za-z0-9 .,'\-]{1,70})\s*$",
+            @"Submitted\s+(?:by\s+)?(?<who>[A-Za-z][A-Za-z0-9 .,'\-]{1,70}?)(?:\s+By)?\s*$",
             RegexOptions.IgnoreCase);
         if (!match.Success)
             return null;

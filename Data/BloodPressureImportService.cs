@@ -550,9 +550,20 @@ public sealed class BloodPressureImportService(
         if (string.Equals(request.SourceKind, "folder", StringComparison.OrdinalIgnoreCase))
             return true;
 
-        var folder = ResolveFolderPath(request.FileLocation);
-        if (folder is null || !Directory.Exists(folder))
+        var expanded = ResolveExpandedPath(request.FileLocation);
+        if (string.IsNullOrWhiteSpace(expanded))
             return false;
+
+        try
+        {
+            var full = Path.GetFullPath(expanded);
+            if (File.Exists(full) || !Directory.Exists(full))
+                return false;
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
 
         return string.IsNullOrWhiteSpace(request.FileName) || LooksLikeTypeFilter(request.FileName);
     }
@@ -1051,12 +1062,30 @@ public sealed class BloodPressureImportService(
             {
                 if (guide.LeaveNotesBlank)
                     return item.Notes is null ? item : item with { Notes = null };
-                if (!string.IsNullOrWhiteSpace(item.Notes))
+                if (!string.IsNullOrWhiteSpace(item.Notes) && NotesMatchInstruction(item.Notes, guide))
                     return item;
-                var notes = guide.ResolveNotes(null);
+                var notes = guide.ResolveNotes(item.Notes);
                 return string.Equals(notes, item.Notes, StringComparison.Ordinal) ? item : item with { Notes = notes };
             })
             .ToList();
+    }
+
+    private static bool NotesMatchInstruction(string notes, BloodPressureImportGuide guide)
+    {
+        if (string.IsNullOrWhiteSpace(guide.StatedNotes))
+            return true;
+
+        var lead = Regex.Replace(guide.StatedNotes, @"[<\[\{][^>\]\}]+[>\]\}]", " ");
+        lead = Regex.Replace(lead, @"\s+", " ").Trim().Trim(':', '-', ' ');
+        if (lead.Length < 2)
+            return true;
+        if (!notes.StartsWith(lead, StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (!guide.StatedNotes.Contains('<') && !guide.StatedNotes.Contains('[') && !guide.StatedNotes.Contains('{'))
+            return true;
+
+        var remainder = notes[lead.Length..].Trim(' ', ':', '-', '.');
+        return remainder.Length >= 2;
     }
 
     private static string BuildPrompt(BloodPressureImportRequest request, LoadedContent loaded)

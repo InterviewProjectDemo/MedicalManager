@@ -47,26 +47,15 @@ public static class DialysisReportReader
             engine.SetVariable("user_defined_dpi", "300");
 
             using var primary = original.Height < 2000 ? ScaleBy(original, 3f) : original.Copy();
-            var primaryText = Ocr(engine, primary, PageSegMode.Auto, null);
+            var (primaryText, words) = OcrPage(engine, primary);
             if (!IsVitalsReport(primaryText))
                 return null;
 
-            using var mid = original.Height < 2000 ? ScaleBy(original, 2.5f) : ScaleBy(original, 2920f / original.Height);
-            using var low = original.Height < 2000 ? ScaleBy(original, 2f) : ScaleBy(original, 2336f / original.Height);
-            using var gray = ToGray(primary);
-            var texts = new[]
-            {
-                primaryText,
-                Ocr(engine, mid, PageSegMode.Auto, null),
-                Ocr(engine, low, PageSegMode.Auto, null),
-                Ocr(engine, gray, PageSegMode.Auto, null)
-            };
-
+            var texts = new List<string> { primaryText };
             var session = ReadSession(texts);
             if (session.Date is null)
                 return null;
 
-            var words = ReadWords(engine, primary);
             var rows = FindRows(words, primary.Width);
             if (rows.Count == 0)
                 return null;
@@ -88,57 +77,76 @@ public static class DialysisReportReader
                     new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.None)) ?? crop.Copy();
                 var cropText = Ocr(engine, enlarged, PageSegMode.SingleLine, "0123456789:");
                 var candidates = new List<string>();
-                foreach (var text in texts)
-                {
-                    var time = TimeNear(text, row.Systolic, row.Diastolic, session);
-                    if (time is not null)
-                        candidates.Add(time);
-                }
+                var wordTime = TimeFromWords(words, row, timeRight, session);
+                if (wordTime is not null)
+                    candidates.Add(wordTime);
+
+                var nearby = TimeNear(primaryText, row.Systolic, row.Diastolic, session);
+                if (nearby is not null)
+                    candidates.Add(nearby);
 
                 var cropTime = NormalizeTime(cropText, session);
                 if (cropTime is not null)
                     candidates.Add(cropTime);
 
+                var nextTop = rows.SkipWhile(item => item != row).Skip(1).FirstOrDefault()?.Y;
+                var submittedBy = SubmittedFromWords(words, row, timeRight, nextTop)
+                    ?? ReadSubmittedCrop(engine, primary, row, timeRight, nextTop);
+                var commentBottom = CommentBottom(words, rows, row);
+                var wordComment = CleanComment(CommentFromWords(words, row, nextTop, commentBottom));
+                var comment = wordComment ?? CleanComment(CommentNear(primaryText, row.Systolic, row.Diastolic));
+                if (comment is null)
+                    comment = CleanComment(ReadCommentCrop(engine, primary, row, commentBottom));
                 resolved.Add(new ResolvedRow(
                     row.Systolic,
                     row.Diastolic,
                     ChoosePulse(engine, texts, row, session, original, primary, words),
                     candidates,
                     Segment(enlarged),
-                    CommentNear(primaryText, row.Systolic, row.Diastolic)));
+                    comment,
+                    submittedBy,
+                    cropTime));
             }
 
-            var accepted = new string?[resolved.Count];
-            var majority = new string?[resolved.Count];
-            for (var i = 0; i < resolved.Count; i++)
-            {
-                var winner = resolved[i].Candidates
-                    .GroupBy(value => value)
-                    .OrderByDescending(group => group.Count())
-                    .FirstOrDefault();
-                if (winner is not null && winner.Count() >= 2)
-                    majority[i] = winner.Key;
-            }
+            ReconcileSubmitted(words, rows, resolved, timeRight);
 
-            var changed = true;
-            while (changed)
+            var accepted = ResolveTimes(resolved, session);
+            if (accepted.Any(value => value is null))
             {
-                changed = false;
+                AddFallbackTexts(engine, original, primary, texts);
+                session = ReadSession(texts);
+                if (session.Date is null)
+                    return null;
+
                 for (var i = 0; i < resolved.Count; i++)
                 {
-                    if (majority[i] is string time && !FitsMajority(time, majority, i, session))
+                    foreach (var text in texts.Skip(1))
                     {
-                        majority[i] = null;
-                        changed = true;
+                        var time = TimeNear(text, resolved[i].Systolic, resolved[i].Diastolic, session);
+                        if (time is not null)
+                            resolved[i].Candidates.Add(time);
+                    }
+
+                    if (resolved[i].Pulse is null)
+                    {
+                        resolved[i] = resolved[i] with
+                        {
+                            Pulse = ChoosePulse(engine, texts, rows[i], session, original, primary, words)
+                        };
+                    }
+
+                    if (string.IsNullOrWhiteSpace(resolved[i].Comment))
+                    {
+                        resolved[i] = resolved[i] with
+                        {
+                            Comment = texts.Select(text => CommentNear(text, resolved[i].Systolic, resolved[i].Diastolic))
+                                .FirstOrDefault(comment => !string.IsNullOrWhiteSpace(comment))
+                        };
                     }
                 }
+
+                accepted = ResolveTimes(resolved, session);
             }
-
-            for (var i = 0; i < resolved.Count; i++)
-                accepted[i] = majority[i];
-
-            FillFromGlyphs(resolved, accepted, session);
-            FillFromGlyphs(resolved, accepted, session);
 
             if (accepted.Any(value => value is null))
                 return null;
@@ -159,6 +167,12 @@ public static class DialysisReportReader
             {
                 output.Append(accepted[i]);
                 output.Append(" Submitted ");
+                if (!string.IsNullOrWhiteSpace(resolved[i].SubmittedBy))
+                {
+                    output.Append(resolved[i].SubmittedBy);
+                    output.Append(' ');
+                }
+
                 output.Append(resolved[i].Systolic);
                 output.Append('/');
                 output.Append(resolved[i].Diastolic);
@@ -183,6 +197,380 @@ public static class DialysisReportReader
             return null;
         }
     }
+
+    private static string?[] ResolveTimes(List<ResolvedRow> resolved, Session session)
+    {
+        var accepted = new string?[resolved.Count];
+        var majority = new string?[resolved.Count];
+        for (var i = 0; i < resolved.Count; i++)
+        {
+            var winner = resolved[i].Candidates
+                .GroupBy(value => value)
+                .OrderByDescending(group => group.Count())
+                .FirstOrDefault();
+            if (winner is not null && winner.Count() >= 2)
+                majority[i] = winner.Key;
+        }
+
+        var changed = true;
+        while (changed)
+        {
+            changed = false;
+            for (var i = 0; i < resolved.Count; i++)
+            {
+                if (majority[i] is string time && !FitsMajority(time, majority, i, session))
+                {
+                    majority[i] = null;
+                    changed = true;
+                }
+            }
+        }
+
+        for (var i = 0; i < resolved.Count; i++)
+            accepted[i] = majority[i];
+
+        var agreed = resolved.Where((row, index) => accepted[index] is not null && accepted[index] == row.CropTime).Count();
+        if (accepted.Any(value => value is null)
+            && agreed >= Math.Max(2, resolved.Count / 2)
+            && CropTimesFit(resolved, session))
+        {
+            for (var i = 0; i < resolved.Count; i++)
+                accepted[i] ??= resolved[i].CropTime;
+        }
+
+        FillFromGlyphs(resolved, accepted, session);
+        FillFromGlyphs(resolved, accepted, session);
+        return accepted;
+    }
+
+    private static bool CropTimesFit(List<ResolvedRow> resolved, Session session)
+    {
+        TimeSpan? previous = null;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var row in resolved)
+        {
+            if (row.CropTime is null || !TryClock(row.CropTime, out var clock) || !Inside(clock, session))
+                return false;
+            if (!seen.Add(row.CropTime))
+                return false;
+            if (previous is TimeSpan earlier && clock >= earlier)
+                return false;
+            previous = clock;
+        }
+
+        return resolved.Count > 0;
+    }
+
+    private static void AddFallbackTexts(
+        TesseractEngine engine,
+        SKBitmap original,
+        SKBitmap primary,
+        List<string> texts)
+    {
+        using var mid = original.Height < 2000 ? ScaleBy(original, 2.5f) : ScaleBy(original, 2920f / original.Height);
+        using var low = original.Height < 2000 ? ScaleBy(original, 2f) : ScaleBy(original, 2336f / original.Height);
+        using var gray = ToGray(primary);
+        texts.Add(Ocr(engine, mid, PageSegMode.Auto, null));
+        texts.Add(Ocr(engine, low, PageSegMode.Auto, null));
+        texts.Add(Ocr(engine, gray, PageSegMode.Auto, null));
+    }
+
+    private static string? TimeFromWords(List<WordBox> words, VitalsRow row, int timeRight, Session session)
+    {
+        var parts = words
+            .Where(word => OverlapsRow(word, row) && word.X + word.W <= timeRight + 12)
+            .OrderBy(word => word.X)
+            .Select(word => word.Text);
+        return NormalizeTime(string.Join("", parts), session) ?? NormalizeTime(string.Join(" ", parts), session);
+    }
+
+    private static string? SubmittedFromWords(List<WordBox> words, VitalsRow row, int timeRight, int? nextTop)
+    {
+        var bottom = NameBottom(row, nextTop);
+        var band = words
+            .Where(word => word.Y >= row.Y - 10 && word.Y < bottom && word.X >= timeRight - 8 && word.X + word.W <= row.X + 4)
+            .ToList();
+        var lineY = band.Where(word => word.Text.StartsWith("Sub", StringComparison.OrdinalIgnoreCase)).Select(word => word.Y).DefaultIfEmpty(row.Y).Min();
+        var parts = band
+            .OrderBy(word => Math.Abs(word.Y - lineY) > 16 ? 1 : 0)
+            .ThenBy(word => word.X)
+            .Select(word => word.Text);
+        return CleanSubmitted(string.Join(" ", parts));
+    }
+
+    private static string? ReadCommentCrop(TesseractEngine engine, SKBitmap primary, VitalsRow row, int? commentBottom)
+    {
+        var left = Math.Max(0, (int)(primary.Width * 0.02));
+        var width = Math.Max(24, row.X - left - 4);
+        var y = Math.Min(primary.Height - 1, row.Y + row.H + 8);
+        var bottom = commentBottom ?? Math.Min(primary.Height, row.Y + 180);
+        bottom = Math.Min(bottom, primary.Height);
+        var height = bottom - y;
+        if (width < 24 || height < 16)
+            return null;
+
+        using var crop = Crop(primary, left, y, width, height);
+        using var enlarged = crop.Resize(
+            new SKImageInfo(Math.Max(1, crop.Width * 2), Math.Max(1, crop.Height * 2)),
+            new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.None)) ?? crop.Copy();
+        var text = Ocr(engine, enlarged, PageSegMode.SingleBlock, null);
+        var match = Regex.Match(
+            text,
+            @"(?:[“""']?C?omments?|Commenents|Seements|Cosmenents)\s*[\(\{]?\s*Manual\s*Entry[\)\}]?\s*[:;]?\s*(?<note>[\s\S]+)",
+            RegexOptions.IgnoreCase);
+        if (!match.Success)
+            return text;
+
+        var note = Regex.Replace(match.Groups["note"].Value, @"\s+", " ").Trim();
+        note = Regex.Replace(note, @"\b(?:Submitted|Treatment Date|Treatment Start|Treatment End|Generated|Disclaimer)\b.*$", "", RegexOptions.IgnoreCase).Trim();
+        return note.Length >= 12 ? note : text;
+    }
+
+    private static string? ReadSubmittedCrop(TesseractEngine engine, SKBitmap primary, VitalsRow row, int timeRight, int? nextTop)
+    {
+        using var crop = CropName(primary, row, timeRight, nextTop);
+        if (crop is null)
+            return null;
+
+        using var enlarged = crop.Resize(
+            new SKImageInfo(Math.Max(1, crop.Width * 2), Math.Max(1, crop.Height * 2)),
+            new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.None)) ?? crop.Copy();
+        var text = Ocr(engine, enlarged, PageSegMode.SingleBlock, null);
+        return CleanSubmitted(text) ?? CleanSubmitted("Submitted " + text);
+    }
+
+    private static SKBitmap? CropName(SKBitmap primary, VitalsRow row, int timeRight, int? nextTop)
+    {
+        var left = Math.Max(0, timeRight - 4);
+        var width = Math.Max(12, row.X - left - 2);
+        if (left + width > primary.Width)
+            width = primary.Width - left;
+        if (width < 24)
+            return null;
+
+        var y = Math.Max(0, row.Y - 6);
+        var bottom = Math.Min(primary.Height, NameBottom(row, nextTop));
+        var height = Math.Max(12, bottom - y);
+        return Crop(primary, left, y, width, height);
+    }
+
+    private static int NameBottom(VitalsRow row, int? nextTop)
+    {
+        var limit = nextTop is int next ? next - 4 : row.Y + row.H + 56;
+        return Math.Max(row.Y + row.H + 8, Math.Min(limit, row.Y + row.H + 56));
+    }
+
+    private static void ReconcileSubmitted(
+        List<WordBox> words,
+        List<VitalsRow> rows,
+        List<ResolvedRow> resolved,
+        int timeRight)
+    {
+        for (var i = 0; i < resolved.Count; i++)
+        {
+            if (resolved[i].SubmittedBy is not string current)
+                continue;
+
+            var votes = new List<string> { current };
+            for (var j = 0; j < resolved.Count; j++)
+            {
+                if (resolved[j].SubmittedBy is string other && SameStaffIgnoringIl(current, other))
+                    votes.Add(other);
+                var nextTop = j + 1 < rows.Count ? rows[j + 1].Y : (int?)null;
+                var fromWords = SubmittedFromWords(words, rows[j], timeRight, nextTop);
+                if (fromWords is not null && SameStaffIgnoringIl(current, fromWords))
+                    votes.Add(fromWords);
+            }
+
+            var pool = votes.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            var chosen = pool
+                .OrderByDescending(value => pool.Any(other => SameStaffIgnoringIl(value, other) && DiffersOnlyByIl(value, other) && CountI(value) > CountI(other)) ? 1 : 0)
+                .ThenByDescending(CountI)
+                .ThenByDescending(value => votes.Count(item => item.Equals(value, StringComparison.OrdinalIgnoreCase)))
+                .First();
+            if (!string.Equals(chosen, current, StringComparison.Ordinal))
+                resolved[i] = resolved[i] with { SubmittedBy = chosen };
+        }
+    }
+
+    private static bool SameStaffIgnoringIl(string left, string right)
+    {
+        static string Fold(string value) =>
+            Regex.Replace(value, @"\s+", " ").Trim().ToLowerInvariant().Replace('l', 'i');
+
+        if (Fold(left) == Fold(right))
+            return true;
+
+        var leftParts = left.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var rightParts = right.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (leftParts.Length != rightParts.Length || leftParts.Length < 2)
+            return false;
+        if (!leftParts[^1].Equals(rightParts[^1], StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (!leftParts[0].Equals(rightParts[0], StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        var leftFirst = string.Join(" ", leftParts.Skip(1).SkipLast(1));
+        var rightFirst = string.Join(" ", rightParts.Skip(1).SkipLast(1));
+        return leftFirst.Length >= 4 && rightFirst.Length >= 4 && EditDistance(leftFirst, rightFirst) <= 1;
+    }
+
+    private static bool DiffersOnlyByIl(string left, string right)
+    {
+        var a = left.ToLowerInvariant();
+        var b = right.ToLowerInvariant();
+        if (a.Length != b.Length)
+            return false;
+        var changed = false;
+        for (var i = 0; i < a.Length; i++)
+        {
+            if (a[i] == b[i])
+                continue;
+            if ((a[i] is 'i' or 'l') && (b[i] is 'i' or 'l'))
+            {
+                changed = true;
+                continue;
+            }
+
+            return false;
+        }
+
+        return changed;
+    }
+
+    private static int CountI(string value) => value.Count(ch => ch is 'i' or 'I');
+
+    private static int EditDistance(string left, string right)
+    {
+        var a = left.ToLowerInvariant();
+        var b = right.ToLowerInvariant();
+        var prev = Enumerable.Range(0, b.Length + 1).ToArray();
+        for (var i = 1; i <= a.Length; i++)
+        {
+            var current = new int[b.Length + 1];
+            current[0] = i;
+            for (var j = 1; j <= b.Length; j++)
+            {
+                var cost = a[i - 1] == b[j - 1] ? 0 : 1;
+                current[j] = Math.Min(Math.Min(current[j - 1] + 1, prev[j] + 1), prev[j - 1] + cost);
+            }
+
+            prev = current;
+        }
+
+        return prev[b.Length];
+    }
+
+    private static string? CleanComment(string? note)
+    {
+        if (string.IsNullOrWhiteSpace(note))
+            return null;
+
+        var cleaned = Regex.Replace(note, @"^\(?\s*Manual Entry\)?\s*:?\s*", "", RegexOptions.IgnoreCase).Trim();
+        cleaned = Regex.Replace(cleaned, @"\b(?:disclaimer|e\w*claim\w*|printing information|cwow)\b.*$", "", RegexOptions.IgnoreCase).Trim(' ', '.', ';', '|');
+        cleaned = Regex.Replace(cleaned, @"(?<!\bby)\s+(?:RN|PCT|LPN|CNA)\s*$", "", RegexOptions.IgnoreCase).Trim();
+        cleaned = Regex.Replace(cleaned, @"\s+", " ").Trim(' ', '.', ';', '|', '}', '{', ':', '/');
+        var words = cleaned.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (cleaned.Length < 12 || words.Length < 3)
+            return null;
+        if (words.Length < 4 && !Regex.IsMatch(cleaned, @"^patient\s+awake,?\s+alert$", RegexOptions.IgnoreCase))
+            return null;
+        if (Regex.IsMatch(cleaned, @"disclaimer|printing information|cwow|regulatory compliance", RegexOptions.IgnoreCase))
+            return null;
+        if (!Regex.IsMatch(cleaned, @"\b(?:awake|alert|tolerat\w*|visible|started|terminated|complicat\w*|complain\w*|snack|rinse\w*)\b", RegexOptions.IgnoreCase))
+            return null;
+        return cleaned;
+    }
+
+    private static string? LongerComment(string? left, string? right)
+    {
+        if (string.IsNullOrWhiteSpace(left))
+            return right;
+        if (string.IsNullOrWhiteSpace(right))
+            return left;
+        return right.Length > left.Length + 8 ? right : left;
+    }
+
+    private static int CommentBottom(List<WordBox> words, List<VitalsRow> rows, VitalsRow row)
+    {
+        var next = rows.SkipWhile(item => item != row).Skip(1).FirstOrDefault();
+        if (next is not null)
+            return Math.Max(row.Y + row.H + 8, next.Y - 10);
+
+        var footer = words
+            .Where(word => word.Y > row.Y + row.H && Regex.IsMatch(word.Text, @"claim|disclaimer|printing|TREATMENT", RegexOptions.IgnoreCase))
+            .Select(word => word.Y)
+            .DefaultIfEmpty(row.Y + 180)
+            .Min();
+        return Math.Max(row.Y + row.H + 8, footer - 4);
+    }
+
+    private static string? CommentFromWords(List<WordBox> words, VitalsRow row, int? nextTop, int? commentBottom)
+    {
+        var bottom = commentBottom ?? (nextTop is int next ? next - 10 : row.Y + 180);
+        var selected = words
+            .Where(word => word.Y >= row.Y + row.H - 2 && word.Y < bottom && word.X < row.X - 4)
+            .Where(word => !Regex.IsMatch(word.Text, @"^\d{1,2}:?\d{2}$"))
+            .ToList();
+        if (selected.Count == 0)
+            return null;
+
+        var lines = new List<List<WordBox>>();
+        foreach (var word in selected.OrderBy(word => word.Y).ThenBy(word => word.X))
+        {
+            var line = lines.LastOrDefault();
+            if (line is null || word.Y - line.Min(item => item.Y) > 22)
+                lines.Add([word]);
+            else
+                line.Add(word);
+        }
+
+        var text = string.Join(" ", lines.Select(line => string.Join(" ", line.OrderBy(word => word.X).Select(word => word.Text))));
+        text = Regex.Replace(text, @"\s+", " ").Trim();
+        var match = Regex.Match(text, @"(?:[“""']?C?omments?|Commenents|Seements|Cosmenents)\s*[\(\{]?\s*Manual\s*Entry[\)\}]?\s*[:;]?\s*(?<note>.+)$", RegexOptions.IgnoreCase);
+        if (!match.Success)
+            return null;
+
+        var note = match.Groups["note"].Value.Trim(' ', '.', ';', '|', '}', ':');
+        note = Regex.Replace(note, @"\b(?:Submitted|Treatment Date|Treatment Start|Treatment End|Generated|Disclaimer)\b.*$", "", RegexOptions.IgnoreCase).Trim();
+        note = Regex.Replace(note, @"\s+\|+\s*", " ");
+        note = Regex.Replace(note, @"\s+[A-Z][A-Za-z'\-]+,\s*[A-Z][A-Za-z'\-]+(?:\s+[A-Z][A-Za-z'\-]+)*\s+(?:RN|PCT)\s*$", "").Trim();
+        note = Regex.Replace(note, @"\s+", " ").Trim(' ', '.', ';', '|', '}', ':');
+        if (note.Length < 12)
+            return null;
+        return note.Length <= 240 ? note : note[..240];
+    }
+
+    private static string? CleanSubmitted(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            return null;
+
+        var flat = Regex.Replace(text, @"\s+", " ").Trim();
+        var match = Regex.Match(
+            flat,
+            @"Submitted\s+(?:by\s+)?(?<who>[A-Za-z][A-Za-z0-9 .,'\-]{1,70})",
+            RegexOptions.IgnoreCase);
+        if (!match.Success)
+            match = Regex.Match(flat, @"(?<who>[A-Za-z][A-Za-z .,'\-]{3,70}\b(?:RN|PCT|LPN|CNA|MD|NP)\b)", RegexOptions.IgnoreCase);
+        if (!match.Success)
+            return null;
+
+        var who = match.Groups["who"].Value.Trim(' ', ',', ';', '-', '.');
+        who = Regex.Replace(who, @"\bBy\b", " ", RegexOptions.IgnoreCase);
+        who = Regex.Replace(who, @"\b(?:Comments?|Treatment|Patient)\b.*$", "", RegexOptions.IgnoreCase);
+        who = Regex.Replace(who, @"\.(?=(?:RN|PCT|LPN|CNA)\b)", " ", RegexOptions.IgnoreCase);
+        who = Regex.Replace(who, @"\s+", " ").Trim(' ', ',', ';', '-', '.');
+        var staff = Regex.Match(
+            who,
+            @"(?<name>[A-Z][A-Za-z'\-]+(?:\s+[A-Z][A-Za-z'\-]+)*,\s*[A-Z][A-Za-z'\-]+(?:\s+[A-Z][A-Za-z'\-]+)*)\s+(?<role>RN|PCT|LPN|CNA|MD|NP)\b");
+        if (!staff.Success)
+            return null;
+        return $"{staff.Groups["name"].Value} {staff.Groups["role"].Value}";
+    }
+
+    private static bool OverlapsRow(WordBox word, VitalsRow row) =>
+        word.Y + word.H >= row.Y - 10 && word.Y <= row.Y + row.H + 10;
 
     private static bool IsVitalsReport(string text) =>
         TreatmentRegex.IsMatch(text) &&
@@ -282,7 +670,7 @@ public static class DialysisReportReader
         var nextTime = Regex.Match(slice, @"\b(?:\d{1,2}:\d{2}|\d{3,4})\s+Submitted\b", RegexOptions.IgnoreCase);
         if (nextTime.Success)
             slice = slice[..nextTime.Index];
-        var footer = Regex.Match(slice, @"treatment\s+start|dynamic\s+venous|disclaimer|eclaim|printing information|generated", RegexOptions.IgnoreCase);
+        var footer = Regex.Match(slice, @"treatment\s+start(?:\s+time)?\b(?!ed)|dynamic\s+venous|disclaimer|eclaim|printing information|generated", RegexOptions.IgnoreCase);
         if (footer.Success)
             slice = slice[..footer.Index];
         if (slice.Length > 500)
@@ -295,10 +683,10 @@ public static class DialysisReportReader
         var note = Regex.Replace(comment.Groups["note"].Value, @"\s+", " ").Trim();
         note = Regex.Replace(note, @"[|]+", " ");
         note = Regex.Replace(note, @"\s+", " ").Trim();
-        note = Regex.Replace(note, @"\b(?:Submitted|Treatment Date|Generated|Disclaimer)\b.*$", "", RegexOptions.IgnoreCase).Trim(' ', '.', ';', '|');
-        if (note.Length < 24 || !Regex.IsMatch(note, @"awake|alert|tolerat|complaint|visible|started|treatment", RegexOptions.IgnoreCase))
+        note = Regex.Replace(note, @"\b(?:Submitted|Treatment Date|Treatment Start|Treatment End|Generated|Disclaimer)\b.*$", "", RegexOptions.IgnoreCase).Trim(' ', '.', ';', '|');
+        if (note.Length < 12 || !Regex.IsMatch(note, @"awake|alert|tolerat|complain|visible|started|terminated|complicat|snack", RegexOptions.IgnoreCase))
             return null;
-        if (Regex.IsMatch(note, @"disclaimer|printing|cwow|davita potc|\b\d{3,4}\b", RegexOptions.IgnoreCase))
+        if (Regex.IsMatch(note, @"disclaimer|e\w*claim\w*|printing|cwow|davita potc|\b\d{3,4}\b", RegexOptions.IgnoreCase))
             return null;
         return note.Length <= 240 ? note : note[..240];
     }
@@ -617,11 +1005,12 @@ public static class DialysisReportReader
         return Math.Sqrt(sum / left.Length);
     }
 
-    private static List<WordBox> ReadWords(TesseractEngine engine, SKBitmap image)
+    private static (string Text, List<WordBox> Words) OcrPage(TesseractEngine engine, SKBitmap image)
     {
         engine.SetVariable("tessedit_char_whitelist", "");
         using var pix = Pix.LoadFromMemory(Encode(image));
         using var page = engine.Process(pix, PageSegMode.Auto);
+        var text = page.GetText()?.Trim() ?? "";
         using var iterator = page.GetIterator();
         iterator.Begin();
         var words = new List<WordBox>();
@@ -629,15 +1018,18 @@ public static class DialysisReportReader
         {
             if (!iterator.TryGetBoundingBox(PageIteratorLevel.Word, out var box))
                 continue;
-            var text = iterator.GetText(PageIteratorLevel.Word)?.Trim() ?? "";
-            if (text.Length > 0)
-                words.Add(new WordBox(text, box.X1, box.Y1, box.X2 - box.X1, box.Y2 - box.Y1));
+            var word = iterator.GetText(PageIteratorLevel.Word)?.Trim() ?? "";
+            if (word.Length > 0)
+                words.Add(new WordBox(word, box.X1, box.Y1, box.X2 - box.X1, box.Y2 - box.Y1));
         } while (iterator.Next(PageIteratorLevel.Word));
-        return words;
+        return (text, words);
     }
 
     private static string Ocr(TesseractEngine engine, SKBitmap image, PageSegMode mode, string? whitelist)
     {
+        if (image.Width < 8 || image.Height < 8)
+            return "";
+
         engine.SetVariable("tessedit_char_whitelist", whitelist ?? "");
         using var pix = Pix.LoadFromMemory(Encode(image));
         using var page = engine.Process(pix, mode);
@@ -694,6 +1086,6 @@ public static class DialysisReportReader
 
     private sealed record WordBox(string Text, int X, int Y, int W, int H);
     private sealed record VitalsRow(int Systolic, int Diastolic, int X, int Y, int W, int H);
-    private sealed record ResolvedRow(int Systolic, int Diastolic, int? Pulse, List<string> Candidates, List<float[]> Glyphs, string? Comment);
+    private sealed record ResolvedRow(int Systolic, int Diastolic, int? Pulse, List<string> Candidates, List<float[]> Glyphs, string? Comment, string? SubmittedBy, string? CropTime);
     private sealed record Session(DateTime? Date, TimeSpan? Start, TimeSpan? End);
 }

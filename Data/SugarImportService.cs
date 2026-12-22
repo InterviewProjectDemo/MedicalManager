@@ -489,9 +489,20 @@ public sealed class SugarImportService(
         if (string.Equals(request.SourceKind, "folder", StringComparison.OrdinalIgnoreCase))
             return true;
 
-        var folder = ResolveFolderPath(request.FileLocation);
-        if (folder is null || !Directory.Exists(folder))
+        var expanded = ResolveExpandedPath(request.FileLocation);
+        if (string.IsNullOrWhiteSpace(expanded))
             return false;
+
+        try
+        {
+            var full = Path.GetFullPath(expanded);
+            if (File.Exists(full) || !Directory.Exists(full))
+                return false;
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
 
         return string.IsNullOrWhiteSpace(request.FileName) || LooksLikeTypeFilter(request.FileName);
     }
