@@ -75,12 +75,20 @@ public static class BloodPressureFileExtractor
         string? contentRoot)
     {
         var type = GuessImageType(bytes, fileName, contentType);
-        var ocr = BloodPressureOcr.Read(bytes, contentRoot);
-        if (DialysisReportReader.LooksLikeReport(bytes, fileName, ocr))
+        string ocr;
+        if (DialysisReportReader.LooksLikeReport(bytes, fileName, null))
         {
-            var dialysis = DialysisReportReader.TryRead(bytes, contentRoot);
-            if (!string.IsNullOrWhiteSpace(dialysis))
-                ocr = dialysis;
+            ocr = DialysisReportReader.TryRead(bytes, contentRoot) ?? BloodPressureOcr.Read(bytes, contentRoot);
+        }
+        else
+        {
+            ocr = BloodPressureOcr.Read(bytes, contentRoot);
+            if (DialysisReportReader.LooksLikeReport(bytes, fileName, ocr))
+            {
+                var dialysis = DialysisReportReader.TryRead(bytes, contentRoot);
+                if (!string.IsNullOrWhiteSpace(dialysis))
+                    ocr = dialysis;
+            }
         }
 
         return new ExtractedBloodPressureFile
@@ -104,6 +112,9 @@ public static class BloodPressureFileExtractor
             {
                 var ocr = string.Join('\n', images.Select(image =>
                 {
+                    if (DialysisReportReader.LooksLikeReport(image.Bytes, fileName, null))
+                        return DialysisReportReader.TryRead(image.Bytes, contentRoot) ?? BloodPressureOcr.Read(image.Bytes, contentRoot);
+
                     var page = BloodPressureOcr.Read(image.Bytes, contentRoot);
                     if (!DialysisReportReader.LooksLikeReport(image.Bytes, fileName, page))
                         return page;

@@ -183,7 +183,7 @@ public sealed class BloodPressureImportService(
                 PastedText = null,
                 PastedImageBytes = null
             };
-            var loaded = ReadLocalFile(path, Path.GetFileName(path));
+            var loaded = await Task.Run(() => ReadLocalFile(path, Path.GetFileName(path)), cancellationToken);
             var preview = await PreviewLoadedAsync(fileRequest, loaded, cancellationToken);
             if (preview.Readings.Count == 0)
             {
@@ -501,18 +501,19 @@ public sealed class BloodPressureImportService(
         {
             if (bytes.Length > MaxBytes)
                 return LoadedContent.Fail("That file is larger than 10 MB. Choose a smaller file.");
-            return FromBytes(bytes, request.FileName, request.ContentType, request.FileLocation ?? request.FileName);
+            return await ReadBytesAsync(bytes, request.FileName, request.ContentType, request.FileLocation ?? request.FileName, cancellationToken);
         }
 
         if (request.PastedImageBytes is { Length: > 0 } pastedImage)
         {
             if (pastedImage.Length > MaxBytes)
                 return LoadedContent.Fail("That screenshot is larger than 10 MB. Paste a smaller picture.");
-            return FromBytes(
+            return await ReadBytesAsync(
                 pastedImage,
                 request.FileName ?? "screenshot.png",
                 request.PastedImageType ?? "image/png",
-                request.FileLocation ?? "Pasted screenshot");
+                request.FileLocation ?? "Pasted screenshot",
+                cancellationToken);
         }
 
         if (!string.IsNullOrWhiteSpace(request.PastedText))
@@ -531,7 +532,7 @@ public sealed class BloodPressureImportService(
             return await DownloadAsync(location!, request.FileName, cancellationToken);
 
         if (LooksLikeLocalPath(location) || LooksLikeLocalPath(request.FileLocation))
-            return ReadLocalFile(location ?? request.FileLocation, request.FileName);
+            return await Task.Run(() => ReadLocalFile(location ?? request.FileLocation, request.FileName), cancellationToken);
 
         if (!string.IsNullOrWhiteSpace(request.SourceNotes) || !string.IsNullOrWhiteSpace(request.Instruction))
         {
@@ -787,7 +788,7 @@ public sealed class BloodPressureImportService(
                 ?? FileNameFrom(response, uri)
                 ?? "cloud-blood-pressure.csv";
             var type = response.Content.Headers.ContentType?.MediaType;
-            return FromBytes(bytes, name, type, url);
+            return await ReadBytesAsync(bytes, name, type, url, cancellationToken);
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or InvalidOperationException)
         {
@@ -858,6 +859,14 @@ public sealed class BloodPressureImportService(
 
         return true;
     }
+
+    private Task<LoadedContent> ReadBytesAsync(
+        byte[] bytes,
+        string? fileName,
+        string? contentType,
+        string? location,
+        CancellationToken cancellationToken) =>
+        Task.Run(() => FromBytes(bytes, fileName, contentType, location), cancellationToken);
 
     private LoadedContent FromBytes(byte[] bytes, string? fileName, string? contentType, string? location)
     {

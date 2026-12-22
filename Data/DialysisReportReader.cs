@@ -22,21 +22,10 @@ public static class DialysisReportReader
             fileName.Contains("dialysis", StringComparison.OrdinalIgnoreCase))
             return true;
 
-        if (!string.IsNullOrWhiteSpace(ocrText) &&
+        return !string.IsNullOrWhiteSpace(ocrText) &&
             (ocrText.Contains("Treatment Date", StringComparison.OrdinalIgnoreCase) ||
              ocrText.Contains("Intradialytic", StringComparison.OrdinalIgnoreCase) ||
-             ocrText.Contains("DaVita", StringComparison.OrdinalIgnoreCase)))
-            return true;
-
-        try
-        {
-            using var bitmap = SKBitmap.Decode(imageBytes);
-            return bitmap is not null && bitmap.Height > bitmap.Width && bitmap.Width <= 2800;
-        }
-        catch
-        {
-            return false;
-        }
+             ocrText.Contains("DaVita", StringComparison.OrdinalIgnoreCase));
     }
 
     public static string? TryRead(byte[] imageBytes, string? contentRoot)
@@ -113,7 +102,7 @@ public static class DialysisReportReader
                 resolved.Add(new ResolvedRow(
                     row.Systolic,
                     row.Diastolic,
-                    ChoosePulse(engine, texts, row, session, original),
+                    ChoosePulse(engine, texts, row, session, original, primary, words),
                     candidates,
                     Segment(enlarged),
                     CommentNear(primaryText, row.Systolic, row.Diastolic)));
@@ -221,8 +210,14 @@ public static class DialysisReportReader
         IReadOnlyList<string> texts,
         VitalsRow row,
         Session session,
-        SKBitmap original)
+        SKBitmap original,
+        SKBitmap primary,
+        List<WordBox> words)
     {
+        var cropped = ReadPulseCrop(engine, primary, words, row);
+        if (cropped is not null)
+            return cropped;
+
         var votes = texts.Select(text => PulseNear(text, row.Systolic, row.Diastolic)).Where(pulse => pulse is not null).Select(pulse => pulse!.Value).ToList();
         var ranked = votes.GroupBy(value => value).OrderByDescending(group => group.Count()).ToList();
         if (ranked.Count == 1 || (ranked.Count > 1 && ranked[0].Count() > ranked[1].Count()))
@@ -239,6 +234,31 @@ public static class DialysisReportReader
         }
 
         return null;
+    }
+
+    private static int? ReadPulseCrop(TesseractEngine engine, SKBitmap primary, List<WordBox> words, VitalsRow row)
+    {
+        var header = words.FirstOrDefault(word =>
+            word.Text.Equals("HR", StringComparison.OrdinalIgnoreCase) ||
+            word.Text.StartsWith("HR", StringComparison.OrdinalIgnoreCase));
+        var left = header is not null ? Math.Max(0, header.X - 8) : Math.Max(0, row.X + row.W + 2);
+        var width = header is not null ? Math.Max(header.W + 20, 36) : Math.Max(row.W / 2, 28);
+        if (left + width > primary.Width)
+            width = primary.Width - left;
+        if (width < 12)
+            return null;
+
+        var y = Math.Max(0, row.Y - 4);
+        var height = Math.Min(primary.Height - y, row.H + 12);
+        using var crop = Crop(primary, left, y, width, height);
+        using var enlarged = crop.Resize(
+            new SKImageInfo(Math.Max(1, crop.Width * 3), Math.Max(1, crop.Height * 3)),
+            new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.None)) ?? crop.Copy();
+        var text = Ocr(engine, enlarged, PageSegMode.SingleLine, "0123456789");
+        var match = Regex.Match(text, @"\d{2,3}");
+        if (!match.Success || !int.TryParse(match.Value, out var pulse))
+            return null;
+        return pulse is >= 30 and <= 220 ? pulse : null;
     }
 
     private static int? PulseNear(string text, int systolic, int diastolic)
@@ -295,7 +315,7 @@ public static class DialysisReportReader
             var diastolic = int.Parse(match.Groups["dia"].Value, CultureInfo.InvariantCulture);
             if (systolic is < 50 or > 300 || diastolic is < 30 or > 200 || systolic <= diastolic || word.X < width * 0.15)
                 continue;
-            rows.Add(new VitalsRow(systolic, diastolic, word.Y, word.H));
+            rows.Add(new VitalsRow(systolic, diastolic, word.X, word.Y, word.W, word.H));
         }
 
         return rows
@@ -673,7 +693,7 @@ public static class DialysisReportReader
     }
 
     private sealed record WordBox(string Text, int X, int Y, int W, int H);
-    private sealed record VitalsRow(int Systolic, int Diastolic, int Y, int H);
+    private sealed record VitalsRow(int Systolic, int Diastolic, int X, int Y, int W, int H);
     private sealed record ResolvedRow(int Systolic, int Diastolic, int? Pulse, List<string> Candidates, List<float[]> Glyphs, string? Comment);
     private sealed record Session(DateTime? Date, TimeSpan? Start, TimeSpan? End);
 }

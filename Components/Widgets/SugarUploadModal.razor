@@ -696,8 +696,9 @@
         _previewPage = 0;
         _importFinished = false;
         _progressCurrent = 0;
-        _progressTotal = 0;
-        _progressMessage = "";
+        _progressTotal = 1;
+        _progressMessage = _source == "folder" ? "Reading the folder…" : "Reading the file…";
+        _status = _progressMessage;
         await InvokeAsync(StateHasChanged);
         try
         {
