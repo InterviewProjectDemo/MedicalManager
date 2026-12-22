@@ -77,7 +77,7 @@ public static class BloodPressureOcr
         }
     }
 
-    private static string? FindTessdata(string? contentRoot)
+    internal static string? FindTessdata(string? contentRoot)
     {
         foreach (var root in new[] { contentRoot, AppContext.BaseDirectory, Directory.GetCurrentDirectory() })
         {
