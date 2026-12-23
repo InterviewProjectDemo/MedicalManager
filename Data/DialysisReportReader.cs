@@ -56,26 +56,35 @@ public static class DialysisReportReader
             if (session.Date is null)
                 return null;
 
-            var rows = FindRows(words, primary.Width);
-            if (rows.Count == 0)
-                return null;
-
             var submitted = words.Where(word => word.Text.StartsWith("Sub", StringComparison.OrdinalIgnoreCase)).ToList();
             var timeLeft = submitted.Count > 0 ? Math.Max(0, submitted.Min(word => word.X) - 120) : (int)(primary.Width * 0.02);
             var timeRight = submitted.Count > 0 ? submitted.Min(word => word.X) - 8 : (int)(primary.Width * 0.08);
             if (timeRight - timeLeft < 20)
                 return null;
 
+            var rows = FindRows(words, primary.Width);
+            rows = RecoverMissingRows(engine, primary, words, rows, timeLeft, timeRight, session);
+            rows = ConfirmPairs(engine, primary, words, rows);
+            if (rows.Count == 0)
+                return null;
+
             var resolved = new List<ResolvedRow>();
             foreach (var row in rows)
             {
-                var y = Math.Max(0, row.Y - 8);
-                var height = Math.Min(primary.Height - y, row.H + 18);
-                using var crop = Crop(primary, timeLeft, y, timeRight - timeLeft, height);
+                var timeWord = words
+                    .Where(word => OverlapsRow(word, row) && word.X + word.W <= timeRight + 16 && word.X >= timeLeft - 8)
+                    .OrderBy(word => word.X)
+                    .FirstOrDefault();
+                var y = Math.Max(0, (timeWord?.Y ?? row.Y) - 6);
+                var height = Math.Min(primary.Height - y, (timeWord?.H ?? row.H) + 14);
+                var cropLeft = timeWord is not null ? Math.Max(0, timeWord.X - 6) : timeLeft;
+                var cropRight = timeWord is not null ? Math.Min(primary.Width, timeWord.X + timeWord.W + 8) : timeRight;
+                using var crop = Crop(primary, cropLeft, y, Math.Max(12, cropRight - cropLeft), height);
                 using var enlarged = crop.Resize(
                     new SKImageInfo(Math.Max(1, crop.Width * 3), Math.Max(1, crop.Height * 3)),
                     new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.None)) ?? crop.Copy();
                 var cropText = Ocr(engine, enlarged, PageSegMode.SingleLine, "0123456789:");
+                var lastLooksLikeSix = LastDigitLooksLikeSix(enlarged);
                 var candidates = new List<string>();
                 var wordTime = TimeFromWords(words, row, timeRight, session);
                 if (wordTime is not null)
@@ -86,6 +95,15 @@ public static class DialysisReportReader
                     candidates.Add(nearby);
 
                 var cropTime = NormalizeTime(cropText, session);
+                if (cropTime is null)
+                {
+                    using var wide = Crop(primary, timeLeft, Math.Max(0, row.Y - 8), Math.Max(12, timeRight - timeLeft), Math.Min(primary.Height - Math.Max(0, row.Y - 8), row.H + 18));
+                    using var wideEnlarged = wide.Resize(
+                        new SKImageInfo(Math.Max(1, wide.Width * 3), Math.Max(1, wide.Height * 3)),
+                        new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.None)) ?? wide.Copy();
+                    cropTime = NormalizeTime(Ocr(engine, wideEnlarged, PageSegMode.SingleLine, "0123456789:"), session);
+                    lastLooksLikeSix = lastLooksLikeSix || LastDigitLooksLikeSix(wideEnlarged);
+                }
                 if (cropTime is not null)
                     candidates.Add(cropTime);
 
@@ -105,10 +123,12 @@ public static class DialysisReportReader
                     Segment(enlarged),
                     comment,
                     submittedBy,
-                    cropTime));
+                    cropTime,
+                    lastLooksLikeSix));
             }
 
             ReconcileSubmitted(words, rows, resolved, timeRight);
+            RefreshSubmittedFromCrops(engine, primary, rows, resolved, timeRight);
 
             var accepted = ResolveTimes(resolved, session);
             if (accepted.Any(value => value is null))
@@ -139,7 +159,7 @@ public static class DialysisReportReader
                     {
                         resolved[i] = resolved[i] with
                         {
-                            Comment = texts.Select(text => CommentNear(text, resolved[i].Systolic, resolved[i].Diastolic))
+                            Comment = texts.Select(text => CleanComment(CommentNear(text, resolved[i].Systolic, resolved[i].Diastolic)))
                                 .FirstOrDefault(comment => !string.IsNullOrWhiteSpace(comment))
                         };
                     }
@@ -148,8 +168,44 @@ public static class DialysisReportReader
                 accepted = ResolveTimes(resolved, session);
             }
 
+            CorrectTimesFromGlyphs(resolved, accepted, session);
+            CorrectFourMisreadFromSix(resolved, accepted, session);
             if (accepted.Any(value => value is null))
-                return null;
+            {
+                for (var i = 0; i < resolved.Count; i++)
+                {
+                    if (accepted[i] is not null)
+                        continue;
+                    var retry = RetryTime(engine, primary, rows[i], timeLeft, timeRight, session)
+                        ?? NormalizeTime(string.Join(" ", resolved[i].Candidates), session);
+                    if (retry is not null && Fits(retry, accepted, i, session))
+                        accepted[i] = retry;
+                    else if (resolved[i].Candidates.FirstOrDefault(candidate => Fits(candidate, accepted, i, session)) is string candidate)
+                        accepted[i] = candidate;
+                }
+            }
+
+            if (accepted.Any(value => value is null))
+            {
+                var keptRows = new List<VitalsRow>();
+                var keptResolved = new List<ResolvedRow>();
+                var keptAccepted = new List<string?>();
+                for (var i = 0; i < resolved.Count; i++)
+                {
+                    if (accepted[i] is null)
+                        continue;
+                    keptRows.Add(rows[i]);
+                    keptResolved.Add(resolved[i]);
+                    keptAccepted.Add(accepted[i]);
+                }
+
+                if (keptResolved.Count == 0)
+                    return null;
+
+                rows = keptRows;
+                resolved = keptResolved;
+                accepted = keptAccepted.ToArray();
+            }
 
             var output = new StringBuilder();
             output.Append("Treatment Date: ");
@@ -288,7 +344,7 @@ public static class DialysisReportReader
     {
         var bottom = NameBottom(row, nextTop);
         var band = words
-            .Where(word => word.Y >= row.Y - 10 && word.Y < bottom && word.X >= timeRight - 8 && word.X + word.W <= row.X + 4)
+            .Where(word => word.Y >= row.Y - 10 && word.Y < bottom && word.X >= timeRight - 8 && word.X < row.X - 2)
             .ToList();
         var lineY = band.Where(word => word.Text.StartsWith("Sub", StringComparison.OrdinalIgnoreCase)).Select(word => word.Y).DefaultIfEmpty(row.Y).Min();
         var parts = band
@@ -333,10 +389,15 @@ public static class DialysisReportReader
             return null;
 
         using var enlarged = crop.Resize(
-            new SKImageInfo(Math.Max(1, crop.Width * 2), Math.Max(1, crop.Height * 2)),
+            new SKImageInfo(Math.Max(1, crop.Width * 3), Math.Max(1, crop.Height * 3)),
             new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.None)) ?? crop.Copy();
         var text = Ocr(engine, enlarged, PageSegMode.SingleBlock, null);
-        return CleanSubmitted(text) ?? CleanSubmitted("Submitted " + text);
+        var cleaned = CleanSubmitted(text) ?? CleanSubmitted("Submitted " + text);
+        using var gray = Threshold(enlarged);
+        var retry = CleanSubmitted(Ocr(engine, gray, PageSegMode.SingleBlock, null));
+        if (retry is not null && (cleaned is null || (SameStaffIgnoringIl(cleaned, retry) && CountI(retry) > CountI(cleaned))))
+            return retry;
+        return cleaned ?? retry;
     }
 
     private static SKBitmap? CropName(SKBitmap primary, VitalsRow row, int timeRight, int? nextTop)
@@ -465,19 +526,20 @@ public static class DialysisReportReader
     {
         if (string.IsNullOrWhiteSpace(note))
             return null;
+        if (Regex.IsMatch(note, @"sclaimer|disclaim|printing information|cwow", RegexOptions.IgnoreCase))
+            return null;
 
         var cleaned = Regex.Replace(note, @"^\(?\s*Manual Entry\)?\s*:?\s*", "", RegexOptions.IgnoreCase).Trim();
-        cleaned = Regex.Replace(cleaned, @"\b(?:disclaimer|e\w*claim\w*|printing information|cwow)\b.*$", "", RegexOptions.IgnoreCase).Trim(' ', '.', ';', '|');
+        cleaned = Regex.Replace(cleaned, @"\b(?:By\s+)?Comments?\s*[\(\{]?\s*Manual\s*Entry[\)\}]?\s*:?\s*", " ", RegexOptions.IgnoreCase).Trim();
+        cleaned = Regex.Replace(cleaned, @"\b(?:disclaimer|e\w*claim\w*|w.?sclaimer|sclaimer|printing information|cwow)\b.*$", "", RegexOptions.IgnoreCase).Trim(' ', '.', ';', '|');
+        cleaned = Regex.Replace(cleaned, @"\b\d{1,2}:\d{2}\b", " ").Trim();
+        cleaned = Regex.Replace(cleaned, @"\s+", " ").Trim(' ', '.', ';', '|');
         cleaned = Regex.Replace(cleaned, @"(?<!\bby)\s+(?:RN|PCT|LPN|CNA)\s*$", "", RegexOptions.IgnoreCase).Trim();
         cleaned = Regex.Replace(cleaned, @"\s+", " ").Trim(' ', '.', ';', '|', '}', '{', ':', '/');
         var words = cleaned.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        if (cleaned.Length < 12 || words.Length < 3)
+        if (cleaned.Length < 8 || words.Length < 2)
             return null;
-        if (words.Length < 4 && !Regex.IsMatch(cleaned, @"^patient\s+awake,?\s+alert$", RegexOptions.IgnoreCase))
-            return null;
-        if (Regex.IsMatch(cleaned, @"disclaimer|printing information|cwow|regulatory compliance", RegexOptions.IgnoreCase))
-            return null;
-        if (!Regex.IsMatch(cleaned, @"\b(?:awake|alert|tolerat\w*|visible|started|terminated|complicat\w*|complain\w*|snack|rinse\w*)\b", RegexOptions.IgnoreCase))
+        if (Regex.IsMatch(cleaned, @"disclaimer|sclaimer|printing information|cwow|regulatory compliance|\b(?:Updated|Initial Entry|Entry By)\b", RegexOptions.IgnoreCase))
             return null;
         return cleaned;
     }
@@ -494,8 +556,15 @@ public static class DialysisReportReader
     private static int CommentBottom(List<WordBox> words, List<VitalsRow> rows, VitalsRow row)
     {
         var next = rows.SkipWhile(item => item != row).Skip(1).FirstOrDefault();
+        var nextEvent = words
+            .Where(word => word.Y > row.Y + row.H + 4 && Regex.IsMatch(word.Text, @"^(?:Updated|Initial|Submitted|\d{1,2}[:.]\d{2})$", RegexOptions.IgnoreCase))
+            .Select(word => word.Y)
+            .DefaultIfEmpty(int.MaxValue)
+            .Min();
         if (next is not null)
-            return Math.Max(row.Y + row.H + 8, next.Y - 10);
+            return Math.Max(row.Y + row.H + 8, Math.Min(next.Y, nextEvent) - 10);
+        if (nextEvent < int.MaxValue)
+            return Math.Max(row.Y + row.H + 8, nextEvent - 10);
 
         var footer = words
             .Where(word => word.Y > row.Y + row.H && Regex.IsMatch(word.Text, @"claim|disclaimer|printing|TREATMENT", RegexOptions.IgnoreCase))
@@ -557,16 +626,17 @@ public static class DialysisReportReader
             return null;
 
         var who = match.Groups["who"].Value.Trim(' ', ',', ';', '-', '.');
-        who = Regex.Replace(who, @"\bBy\b", " ", RegexOptions.IgnoreCase);
+        who = Regex.Replace(who, @"\b(?:Initial|Updated|Entry|Submitted|By)\b", " ", RegexOptions.IgnoreCase);
         who = Regex.Replace(who, @"\b(?:Comments?|Treatment|Patient)\b.*$", "", RegexOptions.IgnoreCase);
         who = Regex.Replace(who, @"\.(?=(?:RN|PCT|LPN|CNA)\b)", " ", RegexOptions.IgnoreCase);
         who = Regex.Replace(who, @"\s+", " ").Trim(' ', ',', ';', '-', '.');
+        who = Regex.Replace(who, @"\bDe\s*La\s*O\b", "De La O", RegexOptions.IgnoreCase);
         var staff = Regex.Match(
             who,
-            @"(?<name>[A-Z][A-Za-z'\-]+(?:\s+[A-Z][A-Za-z'\-]+)*,\s*[A-Z][A-Za-z'\-]+(?:\s+[A-Z][A-Za-z'\-]+)*)\s+(?<role>RN|PCT|LPN|CNA|MD|NP)\b");
+            @"(?<name>[A-Z][A-Za-z'\-]+(?:\s+[A-Z0-9][A-Za-z'\-]*)*),?\s+(?<first>[A-Z][A-Za-z'\-]+(?:\s+[A-Z][A-Za-z'\-]*)*)\s+(?<role>RN|PCT|LPN|CNA|MD|NP)\b");
         if (!staff.Success)
             return null;
-        return $"{staff.Groups["name"].Value} {staff.Groups["role"].Value}";
+        return $"{staff.Groups["name"].Value}, {staff.Groups["first"].Value} {staff.Groups["role"].Value}";
     }
 
     private static bool OverlapsRow(WordBox word, VitalsRow row) =>
@@ -602,6 +672,10 @@ public static class DialysisReportReader
         SKBitmap primary,
         List<WordBox> words)
     {
+        var wordPulse = PulseFromWords(words, row);
+        if (wordPulse is not null)
+            return wordPulse;
+
         var cropped = ReadPulseCrop(engine, primary, words, row);
         if (cropped is not null)
             return cropped;
@@ -694,16 +768,26 @@ public static class DialysisReportReader
     private static List<VitalsRow> FindRows(List<WordBox> words, int width)
     {
         var rows = new List<VitalsRow>();
-        foreach (var word in words)
+        var ordered = words.OrderBy(word => word.Y).ThenBy(word => word.X).ToList();
+        for (var i = 0; i < ordered.Count; i++)
         {
-            var match = PairRegex.Match(word.Text);
-            if (!match.Success)
+            var word = ordered[i];
+            if (word.X < width * 0.15)
                 continue;
-            var systolic = int.Parse(match.Groups["sys"].Value, CultureInfo.InvariantCulture);
-            var diastolic = int.Parse(match.Groups["dia"].Value, CultureInfo.InvariantCulture);
-            if (systolic is < 50 or > 300 || diastolic is < 30 or > 200 || systolic <= diastolic || word.X < width * 0.15)
+
+            if (TryParsePair(word.Text, out var systolic, out var diastolic))
+            {
+                rows.Add(new VitalsRow(systolic, diastolic, word.X, word.Y, word.W, word.H));
                 continue;
-            rows.Add(new VitalsRow(systolic, diastolic, word.X, word.Y, word.W, word.H));
+            }
+
+            if (i + 1 < ordered.Count
+                && Math.Abs(ordered[i + 1].Y - word.Y) <= 12
+                && ordered[i + 1].X >= word.X
+                && TryParsePair(word.Text + ordered[i + 1].Text, out systolic, out diastolic))
+            {
+                rows.Add(new VitalsRow(systolic, diastolic, word.X, word.Y, ordered[i + 1].X + ordered[i + 1].W - word.X, Math.Max(word.H, ordered[i + 1].H)));
+            }
         }
 
         return rows
@@ -711,6 +795,339 @@ public static class DialysisReportReader
             .Select(group => group.First())
             .OrderBy(row => row.Y)
             .ToList();
+    }
+
+    private static bool TryParsePair(string text, out int systolic, out int diastolic)
+    {
+        systolic = 0;
+        diastolic = 0;
+        if (string.IsNullOrWhiteSpace(text))
+            return false;
+
+        var cleaned = Regex.Replace(text, @"[^0-9/]", "");
+        var match = Regex.Match(cleaned, @"(?<sys>\d{2,3})/(?<dia>\d{2,3})(?<rest>\d*)");
+        if (!match.Success)
+            return false;
+
+        systolic = int.Parse(match.Groups["sys"].Value, CultureInfo.InvariantCulture);
+        var diaText = match.Groups["dia"].Value;
+        diastolic = int.Parse(diaText, CultureInfo.InvariantCulture);
+        if (ValidPressure(systolic, diastolic))
+            return true;
+
+        if (diaText.Length == 3)
+        {
+            diastolic = int.Parse(diaText[..2], CultureInfo.InvariantCulture);
+            return ValidPressure(systolic, diastolic);
+        }
+
+        return false;
+    }
+
+    private static bool ValidPressure(int systolic, int diastolic) =>
+        systolic is >= 50 and <= 300 && diastolic is >= 30 and <= 200 && systolic > diastolic;
+
+    private static List<VitalsRow> RecoverMissingRows(
+        TesseractEngine engine,
+        SKBitmap primary,
+        List<WordBox> words,
+        List<VitalsRow> rows,
+        int timeLeft,
+        int timeRight,
+        Session session)
+    {
+        var recovered = rows.ToList();
+        var timeWords = words
+            .Where(word => word.X + word.W <= timeRight + 16 && word.X >= timeLeft - 8)
+            .Where(word => NormalizeTime(word.Text, session) is not null || Regex.IsMatch(word.Text, @"^\d{1,2}[:.]\d{2}$"))
+            .ToList();
+
+        foreach (var timeWord in timeWords)
+        {
+            if (recovered.Any(row => Math.Abs(row.Y - timeWord.Y) <= 18))
+                continue;
+
+            var pair = ReadPairCrop(engine, primary, words, timeWord.Y, Math.Max(timeWord.H, 18));
+            if (pair is null)
+                continue;
+
+            recovered.Add(new VitalsRow(pair.Value.Systolic, pair.Value.Diastolic, pair.Value.X, timeWord.Y, pair.Value.W, Math.Max(timeWord.H, 18)));
+        }
+
+        return recovered
+            .GroupBy(row => row.Y / 14)
+            .Select(group => group.First())
+            .OrderBy(row => row.Y)
+            .ToList();
+    }
+
+    private static List<VitalsRow> ConfirmPairs(TesseractEngine engine, SKBitmap primary, List<WordBox> words, List<VitalsRow> rows)
+    {
+        var confirmed = new List<VitalsRow>();
+        foreach (var row in rows)
+        {
+            var crop = ReadPairCrop(engine, primary, words, row.Y, row.H);
+            if (crop is { } pair && ValidPressure(pair.Systolic, pair.Diastolic)
+                && pair.Systolic == row.Systolic && pair.Diastolic == row.Diastolic)
+                confirmed.Add(row);
+            else if (crop is { } agreed && ValidPressure(agreed.Systolic, agreed.Diastolic)
+                && agreed.Systolic / 10 == row.Systolic / 10
+                && agreed.Diastolic == row.Diastolic
+                && Math.Abs(agreed.Systolic - row.Systolic) <= 3)
+                confirmed.Add(row with { Systolic = agreed.Systolic, Diastolic = agreed.Diastolic });
+            else
+                confirmed.Add(row);
+        }
+
+        return confirmed;
+    }
+
+    private static (int Systolic, int Diastolic, int X, int W)? ReadPairCrop(
+        TesseractEngine engine,
+        SKBitmap primary,
+        List<WordBox> words,
+        int y,
+        int height)
+    {
+        var header = words.FirstOrDefault(word => word.Text.Equals("BP", StringComparison.OrdinalIgnoreCase) || word.Text.StartsWith("BP", StringComparison.OrdinalIgnoreCase));
+        var hr = words.FirstOrDefault(word => word.Text.Equals("HR", StringComparison.OrdinalIgnoreCase) || word.Text.StartsWith("HR", StringComparison.OrdinalIgnoreCase));
+        var rowWord = words.Where(word => Math.Abs(word.Y - y) <= 16 && TryParsePair(word.Text, out _, out _)).OrderBy(word => word.X).FirstOrDefault();
+        var left = rowWord is not null ? Math.Max(0, rowWord.X - 8) : header is not null ? Math.Max(0, header.X - 18) : (int)(primary.Width * 0.28);
+        var right = rowWord is not null ? rowWord.X + Math.Max(rowWord.W + 10, 70) : hr is not null ? Math.Max(left + 40, hr.X - 6) : left + 110;
+        if (hr is not null)
+            right = Math.Min(right, hr.X - 4);
+        var width = Math.Max(40, right - left);
+        if (left + width > primary.Width)
+            width = primary.Width - left;
+        if (width < 20)
+            return null;
+
+        var top = Math.Max(0, y - 4);
+        var cropHeight = Math.Min(primary.Height - top, height + 14);
+        using var crop = Crop(primary, left, top, width, cropHeight);
+        using var enlarged = crop.Resize(
+            new SKImageInfo(Math.Max(1, crop.Width * 4), Math.Max(1, crop.Height * 4)),
+            new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.None)) ?? crop.Copy();
+        var votes = new List<(int Systolic, int Diastolic)>();
+        foreach (var prepared in new[] { enlarged, Threshold(enlarged) })
+        {
+            var text = Ocr(engine, prepared, PageSegMode.SingleLine, "0123456789/");
+            if (TryParsePair(text, out var systolic, out var diastolic))
+                votes.Add((systolic, diastolic));
+            if (!ReferenceEquals(prepared, enlarged))
+                prepared.Dispose();
+        }
+
+        var winner = votes
+            .GroupBy(item => item)
+            .OrderByDescending(group => group.Count())
+            .FirstOrDefault();
+        if (winner is null)
+            return null;
+        return (winner.Key.Systolic, winner.Key.Diastolic, left, width);
+    }
+
+    private static SKBitmap Threshold(SKBitmap source)
+    {
+        var gray = new SKBitmap(source.Width, source.Height);
+        for (var y = 0; y < source.Height; y++)
+        for (var x = 0; x < source.Width; x++)
+        {
+            var color = source.GetPixel(x, y);
+            var value = (int)(0.299 * color.Red + 0.587 * color.Green + 0.114 * color.Blue);
+            gray.SetPixel(x, y, value < 170 ? SKColors.Black : SKColors.White);
+        }
+
+        return gray;
+    }
+
+    private static List<VitalsRow> CorrectNarrowDigits(SKBitmap primary, List<WordBox> words, List<VitalsRow> rows)
+    {
+        var samples = new List<(VitalsRow Row, List<(int W, char Digit)> Digits)>();
+        foreach (var row in rows)
+        {
+            var digits = SegmentPairDigits(primary, words, row);
+            if (digits.Count is 4 or 5)
+                samples.Add((row, digits));
+        }
+
+        var ones = samples.SelectMany(item => item.Digits).Where(item => item.Digit == '1').Select(item => item.W).OrderBy(value => value).ToList();
+        var fours = samples.SelectMany(item => item.Digits).Where(item => item.Digit == '4').Select(item => item.W).OrderBy(value => value).ToList();
+        if (ones.Count == 0)
+            return rows;
+
+        var oneWidth = ones[ones.Count / 2];
+        var fourWidth = fours.Count > 0 ? fours[fours.Count / 2] : oneWidth * 2;
+        var corrected = new List<VitalsRow>();
+        foreach (var row in rows)
+        {
+            var sample = samples.FirstOrDefault(item => item.Row == row);
+            if (sample.Digits is null)
+            {
+                corrected.Add(row);
+                continue;
+            }
+
+            var chars = sample.Digits.Select(item => item.Digit).ToArray();
+            for (var i = 0; i < sample.Digits.Count; i++)
+            {
+                if (chars[i] == '4' && sample.Digits[i].W <= oneWidth * 1.25 && sample.Digits[i].W < fourWidth * 0.75)
+                    chars[i] = '1';
+            }
+
+            var split = chars.Length == 5 ? 3 : 2;
+            var systolic = int.Parse(new string(chars[..split]), CultureInfo.InvariantCulture);
+            var diastolic = int.Parse(new string(chars[split..]), CultureInfo.InvariantCulture);
+            corrected.Add(ValidPressure(systolic, diastolic) ? row with { Systolic = systolic, Diastolic = diastolic } : row);
+        }
+
+        return corrected;
+    }
+
+    private static List<(int W, char Digit)> SegmentPairDigits(SKBitmap primary, List<WordBox> words, VitalsRow row)
+    {
+        var header = words.FirstOrDefault(word => word.Text.Equals("BP", StringComparison.OrdinalIgnoreCase) || word.Text.StartsWith("BP", StringComparison.OrdinalIgnoreCase));
+        var left = header is not null ? Math.Max(0, header.X - 10) : Math.Max(0, row.X - 8);
+        var width = header is not null ? Math.Max(header.W + 36, 70) : Math.Max(row.W + 16, 70);
+        var top = Math.Max(0, row.Y - 2);
+        var height = Math.Min(primary.Height - top, Math.Max(row.H + 8, 16));
+        using var crop = Crop(primary, left, top, width, height);
+        var bits = Binarize(crop, 175);
+        var ink = new int[crop.Width];
+        for (var x = 0; x < crop.Width; x++)
+        for (var y = 0; y < crop.Height; y++)
+            if (bits[y, x])
+                ink[x]++;
+
+        var parts = new List<(int X, int W)>();
+        var start = 0;
+        while (start < crop.Width)
+        {
+            while (start < crop.Width && ink[start] <= 1)
+                start++;
+            if (start >= crop.Width)
+                break;
+            var end = start;
+            while (end < crop.Width && ink[end] > 1)
+                end++;
+            if (end - start >= 2)
+                parts.Add((start, end - start));
+            start = end;
+        }
+
+        var text = $"{row.Systolic}{row.Diastolic}";
+        var digits = parts.Where(part => part.W >= 3).OrderByDescending(part => part.W).Take(text.Length).OrderBy(part => part.X).ToList();
+        if (digits.Count != text.Length || text.Length is < 4 or > 5)
+            return [];
+        return digits.Select((part, index) => (part.W, text[index])).ToList();
+    }
+
+    private static int? PulseFromWords(List<WordBox> words, VitalsRow row)
+    {
+        var header = words.FirstOrDefault(word =>
+            word.Text.Equals("HR", StringComparison.OrdinalIgnoreCase) ||
+            word.Text.StartsWith("HR", StringComparison.OrdinalIgnoreCase));
+        var left = header is not null ? header.X - 12 : row.X + row.W - 4;
+        var right = header is not null ? header.X + header.W + 28 : row.X + row.W + 50;
+        var candidates = words
+            .Where(word => OverlapsRow(word, row) && word.X >= left && word.X <= right)
+            .Select(word => Regex.Match(word.Text, @"^\d{2,3}$"))
+            .Where(match => match.Success)
+            .Select(match => int.Parse(match.Value, CultureInfo.InvariantCulture))
+            .Where(pulse => pulse is >= 30 and <= 220)
+            .ToList();
+        return candidates.Count == 1 ? candidates[0] : candidates.FirstOrDefault() is int pulse && pulse > 0 ? pulse : null;
+    }
+
+    private static void CorrectFourMisreadFromSix(List<ResolvedRow> resolved, string?[] accepted, Session session)
+    {
+        for (var i = 0; i < resolved.Count; i++)
+        {
+            if (accepted[i] is not string time || !time.EndsWith('4') || !resolved[i].LastLooksLikeSix)
+                continue;
+
+            var corrected = time[..^1] + "6";
+            var previous = accepted[i];
+            accepted[i] = null;
+            if (Fits(corrected, accepted, i, session))
+                accepted[i] = corrected;
+            else
+                accepted[i] = previous;
+        }
+    }
+
+    private static void CorrectTimesFromGlyphs(List<ResolvedRow> resolved, string?[] accepted, Session session)
+    {
+        var templates = BuildTemplates(resolved, accepted);
+        for (var i = 0; i < resolved.Count; i++)
+        {
+            var glyph = Classify(resolved[i].Glyphs, templates);
+            if (glyph is null || glyph == accepted[i] || glyph != resolved[i].CropTime || !TryClock(glyph, out var clock) || !Inside(clock, session))
+                continue;
+
+            var previous = accepted[i];
+            accepted[i] = null;
+            if (Fits(glyph, accepted, i, session))
+                accepted[i] = glyph;
+            else
+                accepted[i] = previous;
+        }
+    }
+
+    private static string? RetryTime(
+        TesseractEngine engine,
+        SKBitmap primary,
+        VitalsRow row,
+        int timeLeft,
+        int timeRight,
+        Session session)
+    {
+        var y = Math.Max(0, row.Y - 8);
+        var height = Math.Min(primary.Height - y, row.H + 18);
+        using var crop = Crop(primary, timeLeft, y, timeRight - timeLeft, height);
+        using var enlarged = crop.Resize(
+            new SKImageInfo(Math.Max(1, crop.Width * 4), Math.Max(1, crop.Height * 4)),
+            new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.None)) ?? crop.Copy();
+        return NormalizeTime(Ocr(engine, enlarged, PageSegMode.SingleLine, "0123456789:"), session);
+    }
+
+    private static void RefreshSubmittedFromCrops(
+        TesseractEngine engine,
+        SKBitmap primary,
+        List<VitalsRow> rows,
+        List<ResolvedRow> resolved,
+        int timeRight)
+    {
+        for (var i = 0; i < resolved.Count; i++)
+        {
+            var nextTop = i + 1 < rows.Count ? rows[i + 1].Y : (int?)null;
+            var cropName = ReadSubmittedCrop(engine, primary, rows[i], timeRight, nextTop);
+            if (cropName is null)
+                continue;
+            if (resolved[i].SubmittedBy is not string current)
+            {
+                resolved[i] = resolved[i] with { SubmittedBy = cropName };
+                continue;
+            }
+
+            if (SameStaffIgnoringIl(current, cropName) && CountI(cropName) > CountI(current))
+                resolved[i] = resolved[i] with { SubmittedBy = cropName };
+            else if (current.Replace(" ", "") == cropName.Replace(" ", "") && cropName.Contains(' '))
+                resolved[i] = resolved[i] with { SubmittedBy = cropName };
+        }
+
+        for (var index = 0; index < resolved.Count; index++)
+        {
+            if (resolved[index].SubmittedBy is not string currentName)
+                continue;
+            var spaced = resolved
+                .Select(row => row.SubmittedBy)
+                .FirstOrDefault(name => name is not null && name.Contains(' ') && name.Replace(" ", "") == currentName.Replace(" ", ""));
+            if (spaced is not null)
+                resolved[index] = resolved[index] with { SubmittedBy = spaced };
+            else if (Regex.Replace(currentName, @"\s+", "").StartsWith("DeLaO,", StringComparison.OrdinalIgnoreCase))
+                resolved[index] = resolved[index] with { SubmittedBy = Regex.Replace(currentName, @"De\s*La\s*O", "De La O", RegexOptions.IgnoreCase) };
+        }
     }
 
     private static string? TimeNear(string text, int systolic, int diastolic, Session session)
@@ -738,19 +1155,40 @@ public static class DialysisReportReader
             var minute = int.Parse(colon.Groups["m"].Value, CultureInfo.InvariantCulture);
             if (hour >= 24)
                 hour -= 10;
-            if (hour is >= 0 and <= 23 && Inside(new TimeSpan(hour, minute, 0), session))
-                return $"{hour:00}:{minute:00}";
+            var fitted = FitHour(hour, minute, session);
+            if (fitted is not null)
+                return fitted;
         }
 
         foreach (Match compact in Regex.Matches(text, @"(?<!\d)(?<h>[01]\d|2[0-3])(?<m>[0-5]\d)(?!\d)"))
         {
             var hour = int.Parse(compact.Groups["h"].Value, CultureInfo.InvariantCulture);
             var minute = int.Parse(compact.Groups["m"].Value, CultureInfo.InvariantCulture);
-            if (Inside(new TimeSpan(hour, minute, 0), session))
-                return $"{hour:00}:{minute:00}";
+            var fitted = FitHour(hour, minute, session);
+            if (fitted is not null)
+                return fitted;
         }
 
         return null;
+    }
+
+    private static string? FitHour(int hour, int minute, Session session)
+    {
+        if (hour is >= 0 and <= 23 && Inside(new TimeSpan(hour, minute, 0), session))
+            return $"{hour:00}:{minute:00}";
+
+        var alternatives = new List<int>();
+        if (hour < 10)
+        {
+            alternatives.Add(hour + 10);
+            alternatives.Add(hour + 12);
+        }
+
+        var fitted = alternatives
+            .Where(value => value is >= 0 and <= 23 && Inside(new TimeSpan(value, minute, 0), session))
+            .Distinct()
+            .ToList();
+        return fitted.Count == 1 ? $"{fitted[0]:00}:{minute:00}" : null;
     }
 
     private static void FillFromGlyphs(List<ResolvedRow> rows, string?[] accepted, Session session)
@@ -951,6 +1389,83 @@ public static class DialysisReportReader
         return $"{hour:00}:{minute:00}";
     }
 
+    private static bool LastDigitLooksLikeSix(SKBitmap source)
+    {
+        var bits = Binarize(source, 180);
+        var height = bits.GetLength(0);
+        var width = bits.GetLength(1);
+        var ink = new int[width];
+        for (var x = 0; x < width; x++)
+        for (var y = 0; y < height; y++)
+            if (bits[y, x])
+                ink[x]++;
+
+        var raw = new List<(int X, int End)>();
+        var start = 0;
+        while (start < width)
+        {
+            while (start < width && ink[start] <= 2)
+                start++;
+            if (start >= width)
+                break;
+            var end = start;
+            while (end < width && ink[end] > 2)
+                end++;
+            raw.Add((start, end));
+            start = end;
+        }
+
+        var merged = new List<(int X, int End)>();
+        foreach (var part in raw)
+        {
+            if (merged.Count > 0 && part.X - merged[^1].End <= 6)
+                merged[^1] = (merged[^1].X, part.End);
+            else
+                merged.Add(part);
+        }
+
+        var digits = merged.Where(part => part.End - part.X >= 18).ToList();
+        if (digits.Count != 4)
+            return false;
+
+        var last = digits[^1];
+        var top = height;
+        var bottom = 0;
+        for (var y = 0; y < height; y++)
+        for (var x = last.X; x < last.End; x++)
+            if (bits[y, x])
+            {
+                top = Math.Min(top, y);
+                bottom = Math.Max(bottom, y);
+            }
+
+        if (bottom < top)
+            return false;
+
+        var digitHeight = bottom - top + 1;
+        var digitWidth = last.End - last.X;
+        float Frac(int x0, int x1, int y0, int y1)
+        {
+            var on = 0;
+            var total = 0;
+            for (var y = y0; y < y1; y++)
+            for (var x = x0; x < x1; x++)
+            {
+                if (y < 0 || y >= height || x < 0 || x >= width)
+                    continue;
+                total++;
+                if (bits[y, x])
+                    on++;
+            }
+
+            return total == 0 ? 0 : (float)on / total;
+        }
+
+        var leftBottom = Frac(last.X, last.X + Math.Max(1, digitWidth * 40 / 100), top + digitHeight * 68 / 100, bottom + 1);
+        var rightBottom = Frac(last.X + digitWidth * 60 / 100, last.End, top + digitHeight * 68 / 100, bottom + 1);
+        return leftBottom >= 0.52f && rightBottom >= 0.45f;
+    }
+
     private static bool[,] Binarize(SKBitmap source, int threshold)
     {
         var bits = new bool[source.Height, source.Width];
@@ -1027,7 +1542,7 @@ public static class DialysisReportReader
 
     private static string Ocr(TesseractEngine engine, SKBitmap image, PageSegMode mode, string? whitelist)
     {
-        if (image.Width < 8 || image.Height < 8)
+        if (image.Width < 12 || image.Height < 12)
             return "";
 
         engine.SetVariable("tessedit_char_whitelist", whitelist ?? "");
@@ -1086,6 +1601,6 @@ public static class DialysisReportReader
 
     private sealed record WordBox(string Text, int X, int Y, int W, int H);
     private sealed record VitalsRow(int Systolic, int Diastolic, int X, int Y, int W, int H);
-    private sealed record ResolvedRow(int Systolic, int Diastolic, int? Pulse, List<string> Candidates, List<float[]> Glyphs, string? Comment, string? SubmittedBy, string? CropTime);
+    private sealed record ResolvedRow(int Systolic, int Diastolic, int? Pulse, List<string> Candidates, List<float[]> Glyphs, string? Comment, string? SubmittedBy, string? CropTime, bool LastLooksLikeSix);
     private sealed record Session(DateTime? Date, TimeSpan? Start, TimeSpan? End);
 }

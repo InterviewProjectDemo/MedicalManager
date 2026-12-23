@@ -383,6 +383,11 @@ public static class BloodPressureFileParser
         var dia = ParseInt(match.Groups["dia"].Value);
         if (sys is null || dia is null)
             return;
+        if (!LooksLikePressure(sys.Value, dia.Value) && TryRepairPair(match.Value, out var repairedSys, out var repairedDia))
+        {
+            sys = repairedSys;
+            dia = repairedDia;
+        }
         var pulse = match.Groups["pulse"].Success ? ParseInt(match.Groups["pulse"].Value) : null;
         if (pulse is null && body is not null && source is not null)
             pulse = PulseAfter(body, source.Index + source.Length);
@@ -964,6 +969,19 @@ public static class BloodPressureFileParser
 
     private static bool LooksLikePressure(int systolic, int diastolic) =>
         systolic is >= 50 and <= 300 && diastolic is >= 30 and <= 200 && systolic > diastolic;
+
+    private static bool TryRepairPair(string text, out int systolic, out int diastolic)
+    {
+        systolic = 0;
+        diastolic = 0;
+        var cleaned = Regex.Replace(text ?? "", @"[^0-9/]", "");
+        var match = Regex.Match(cleaned, @"(?<sys>\d{2,3})/(?<dia>\d{3,})");
+        if (!match.Success)
+            return false;
+        systolic = int.Parse(match.Groups["sys"].Value, CultureInfo.InvariantCulture);
+        diastolic = int.Parse(match.Groups["dia"].Value[..2], CultureInfo.InvariantCulture);
+        return LooksLikePressure(systolic, diastolic);
+    }
 
     private static char DetectDelimiter(IReadOnlyList<string> lines)
     {

@@ -400,7 +400,7 @@
     private string _progressMessage = "";
     private bool _importFinished;
     private string _importFinishedMessage = "";
-    private const int PreviewPageSize = 10;
+    private const int PreviewPageSize = 50;
 
     private List<ImportedBloodPressureReading> FilteredPreview =>
         _preview
@@ -627,26 +627,17 @@
         _ = InvokeAsync(StateHasChanged);
     }
 
-    private async Task<List<UploadedFolderFile>> ReadPickedFolderAsync()
+    private async Task<byte[]> ReadOnePickedFolderFileAsync(PickedFolderFile file)
     {
-        var uploaded = new List<UploadedFolderFile>();
+        if (file.Size <= 0 || file.Size > BloodPressureImportService.MaxBytes)
+            return [];
+
         _pasteModule ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/bp-upload-paste.js");
-        foreach (var file in _pickedFiles)
-        {
-            if (file.Size <= 0 || file.Size > BloodPressureImportService.MaxBytes)
-            {
-                uploaded.Add(new UploadedFolderFile(file.Name, FolderFileTime(file.LastModified), []));
-                continue;
-            }
-
-            var streamRef = await _pasteModule.InvokeAsync<IJSStreamReference>("readFolderFile", file.Index);
-            await using var stream = await streamRef.OpenReadStreamAsync(BloodPressureImportService.MaxBytes);
-            using var memory = new MemoryStream();
-            await stream.CopyToAsync(memory);
-            uploaded.Add(new UploadedFolderFile(file.Name, FolderFileTime(file.LastModified), memory.ToArray()));
-        }
-
-        return uploaded;
+        var streamRef = await _pasteModule.InvokeAsync<IJSStreamReference>("readFolderFile", file.Index);
+        await using var stream = await streamRef.OpenReadStreamAsync(BloodPressureImportService.MaxBytes);
+        using var memory = new MemoryStream();
+        await stream.CopyToAsync(memory);
+        return memory.ToArray();
     }
 
     private static DateTime FolderFileTime(long lastModified) =>
@@ -717,7 +708,7 @@
                 folder ? _filesFrom : null,
                 folder ? _filesTo : null);
             var preview = folder && _folderPicked && string.Equals(_location, _pickedFolderName, StringComparison.Ordinal)
-                ? await Import.PreviewUploadedFolderAsync(request, _pickedFolderName, await ReadPickedFolderAsync(), progress: progress)
+                ? await Import.PreviewPickedFolderAsync(request, _pickedFolderName, _pickedFiles, ReadOnePickedFolderFileAsync, progress: progress)
                 : await Import.PreviewAsync(request, progress: progress);
 
             if (!string.IsNullOrWhiteSpace(preview.FileName))

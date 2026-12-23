@@ -37,10 +37,17 @@ builder.Services.AddDataProtection()
     .SetApplicationName("MedicalManager");
 
 builder.Services.AddRazorComponents()
-    .AddInteractiveServerComponents()
+    .AddInteractiveServerComponents(options =>
+    {
+        options.DisconnectedCircuitRetentionPeriod = TimeSpan.FromMinutes(10);
+        options.JSInteropDefaultCallTimeout = TimeSpan.FromMinutes(5);
+    })
     .AddHubOptions(options =>
     {
         options.MaximumReceiveMessageSize = 20 * 1024 * 1024;
+        options.ClientTimeoutInterval = TimeSpan.FromMinutes(5);
+        options.HandshakeTimeout = TimeSpan.FromSeconds(30);
+        options.KeepAliveInterval = TimeSpan.FromSeconds(10);
     });
 
 builder.Services.AddCascadingAuthenticationState();

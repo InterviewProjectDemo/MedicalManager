@@ -270,7 +270,8 @@ export function attachFolderPicker(input, dotnet) {
         folderFiles.length = 0;
         const topLevel = chosen.filter((file) => {
             const relative = file.webkitRelativePath || file.name || "";
-            return relative.split("/").filter(Boolean).length <= 2;
+            const parts = relative.split("/").filter(Boolean);
+            return parts.length >= 1 && parts.every((part) => !part.startsWith("."));
         });
         folderFiles.push(...topLevel);
         const folderName = ((chosen[0] && chosen[0].webkitRelativePath) || "").split("/").filter(Boolean)[0] || "Selected folder";
