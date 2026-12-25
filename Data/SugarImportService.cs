@@ -814,7 +814,7 @@ public sealed class SugarImportService(
 
     private LoadedContent FromBytes(byte[] bytes, string? fileName, string? contentType, string? location)
     {
-        var extracted = BloodPressureFileExtractor.Extract(bytes, fileName, contentType, webHost.ContentRootPath);
+        var extracted = BloodPressureFileExtractor.Extract(bytes, fileName, contentType, webHost.ContentRootPath, sugarReadings: true);
         if (extracted.Error is not null)
             return LoadedContent.Fail(extracted.Error);
 

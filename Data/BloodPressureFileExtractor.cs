@@ -27,7 +27,8 @@ public static class BloodPressureFileExtractor
         byte[] bytes,
         string? fileName,
         string? contentType,
-        string? contentRoot)
+        string? contentRoot,
+        bool sugarReadings = false)
     {
         if (bytes.Length == 0)
             return ExtractedBloodPressureFile.Fail("That file is empty.");
@@ -38,7 +39,7 @@ public static class BloodPressureFileExtractor
             return kind switch
             {
                 FileKind.Image => FromImage(bytes, fileName, contentType, contentRoot),
-                FileKind.Pdf => FromPdf(bytes, fileName, contentRoot),
+                FileKind.Pdf => FromPdf(bytes, fileName, contentRoot, sugarReadings),
                 FileKind.Excel => FromExcel(bytes, fileName),
                 FileKind.Docx => FromDocx(bytes, fileName),
                 FileKind.Html => FromPlain(StripHtml(Decode(bytes)), fileName, "text/html"),
@@ -101,25 +102,16 @@ public static class BloodPressureFileExtractor
         };
     }
 
-    private static ExtractedBloodPressureFile FromPdf(byte[] bytes, string? fileName, string? contentRoot)
+    private static ExtractedBloodPressureFile FromPdf(byte[] bytes, string? fileName, string? contentRoot, bool sugarReadings)
     {
         var text = ReadPdfText(bytes);
         var images = new List<VisionImage>();
-        if (BloodPressureFileParser.Analyze(text).Readings.Count == 0)
+        if (!PdfTextAlreadyParsed(text, fileName, sugarReadings))
         {
             images.AddRange(RenderPdfPages(bytes));
             if (string.IsNullOrWhiteSpace(text) && images.Count > 0)
             {
-                var ocr = string.Join('\n', images.Select(image =>
-                {
-                    if (DialysisReportReader.LooksLikeReport(image.Bytes, fileName, null))
-                        return DialysisReportReader.TryRead(image.Bytes, contentRoot) ?? BloodPressureOcr.Read(image.Bytes, contentRoot);
-
-                    var page = BloodPressureOcr.Read(image.Bytes, contentRoot);
-                    if (!DialysisReportReader.LooksLikeReport(image.Bytes, fileName, page))
-                        return page;
-                    return DialysisReportReader.TryRead(image.Bytes, contentRoot) ?? page;
-                }));
+                var ocr = ReadPdfPages(images, fileName, contentRoot);
                 if (!string.IsNullOrWhiteSpace(ocr))
                     text = ocr;
             }
@@ -194,13 +186,84 @@ public static class BloodPressureFileExtractor
             ContentType = contentType
         };
 
+    private static bool PdfTextAlreadyParsed(string text, string? fileName, bool sugarReadings) =>
+        sugarReadings
+            ? SugarFileParser.Analyze(text, fileName: fileName).Readings.Count > 0
+            : BloodPressureFileParser.Analyze(text).Readings.Count > 0;
+
+    private static string ReadPdfPages(IReadOnlyList<VisionImage> images, string? fileName, string? contentRoot)
+    {
+        var pages = new string[images.Count];
+        if (images.Count == 1)
+        {
+            pages[0] = ReadPdfPage(images[0], fileName, contentRoot);
+        }
+        else
+        {
+            Parallel.For(0, images.Count, index =>
+                pages[index] = ReadPdfPage(images[index], fileName, contentRoot));
+        }
+
+        return string.Join('\n', pages);
+    }
+
+    private static string ReadPdfPage(VisionImage image, string? fileName, string? contentRoot)
+    {
+        if (DialysisReportReader.LooksLikeReport(image.Bytes, fileName, null))
+            return DialysisReportReader.TryRead(image.Bytes, contentRoot) ?? BloodPressureOcr.Read(image.Bytes, contentRoot);
+
+        var page = BloodPressureOcr.Read(image.Bytes, contentRoot);
+        if (!DialysisReportReader.LooksLikeReport(image.Bytes, fileName, page))
+            return page;
+        return DialysisReportReader.TryRead(image.Bytes, contentRoot) ?? page;
+    }
+
     private static string ReadPdfText(byte[] bytes)
     {
         using var stream = new MemoryStream(bytes, writable: false);
         using var document = PdfDocument.Open(stream);
         var text = new StringBuilder();
         foreach (var page in document.GetPages())
-            text.AppendLine(page.Text);
+            text.AppendLine(ReadPdfPageText(page));
+        return text.ToString();
+    }
+
+    // page.Text drops line breaks, so table rows collapse and the readings parsers miss values that are on the page.
+    // Rebuild lines from word positions and separate columns with tabs so the existing table parsers can read them.
+    private static string ReadPdfPageText(UglyToad.PdfPig.Content.Page page)
+    {
+        List<UglyToad.PdfPig.Content.Word> words;
+        try
+        {
+            words = page.GetWords().ToList();
+        }
+        catch
+        {
+            return page.Text;
+        }
+
+        if (words.Count == 0)
+            return page.Text;
+
+        var ordered = words
+            .Select(word => (word.Text, X: word.BoundingBox.Left, Y: word.BoundingBox.Bottom, H: word.BoundingBox.Height))
+            .OrderByDescending(word => word.Y)
+            .ThenBy(word => word.X)
+            .ToList();
+
+        var lines = new List<List<(string Text, double X, double Y, double H)>>();
+        foreach (var word in ordered)
+        {
+            var line = lines.Count == 0 ? null : lines[^1];
+            if (line is null || Math.Abs(line[0].Y - word.Y) > Math.Max(2, line[0].H * 0.6))
+                lines.Add([word]);
+            else
+                line.Add(word);
+        }
+
+        var text = new StringBuilder();
+        foreach (var line in lines)
+            text.AppendLine(string.Join('\t', line.OrderBy(word => word.X).Select(word => word.Text)));
         return text.ToString();
     }
 
