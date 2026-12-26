@@ -83,6 +83,8 @@ public static class SugarFileParser
             found = TryFreeText(body, guide, statedKind, mmolContext, ref missingDate);
         }
 
+        found = ApplyDocumentDate(body, found, guide, statedKind, mmolContext, ref missingDate);
+
         var kept = new List<ImportedSugarReading>();
         var skippedByGuide = 0;
         foreach (var reading in Deduplicate(found))
@@ -212,19 +214,17 @@ public static class SugarFileParser
             return [];
 
         var headerIndex = FindHeaderRow(rows, guide);
-        Dictionary<string, int>? columns = null;
-        var start = 0;
-        if (headerIndex >= 0)
-        {
-            columns = MapColumns(rows[headerIndex], guide);
-            start = headerIndex + 1;
-        }
+        if (headerIndex < 0)
+            return [];
+
+        var columns = MapColumns(rows[headerIndex], guide);
+        var start = headerIndex + 1;
 
         var list = new List<ImportedSugarReading>();
         for (var i = start; i < rows.Count && list.Count < MaxReadings; i++)
         {
             var row = rows[i];
-            if (columns is not null && TryReadingFromRow(row, columns, guide, statedKind, mmolContext, list, ref missingDate))
+            if (TryReadingFromRow(row, columns, guide, statedKind, mmolContext, list, ref missingDate))
                 continue;
             TryReadingFromLooseRow(row, guide, statedKind, mmolContext, list, ref missingDate);
         }
@@ -240,17 +240,27 @@ public static class SugarFileParser
         ref int missingDate)
     {
         var list = new List<ImportedSugarReading>();
-        foreach (var line in SplitLines(body))
+        var lines = SplitLines(body);
+        for (var i = 0; i < lines.Count; i++)
         {
-            if (DobRegex.IsMatch(line) || BloodPressurePair.IsMatch(line))
+            var line = lines[i];
+            if (DobRegex.IsMatch(line) || LooksLikeBloodPressure(line))
                 continue;
 
             var value = ReadGlucose(line, mmolContext);
             if (value is null)
                 continue;
 
-            var when = ReadWhen(line, guide);
-            AddReading(value.Value, ReadKind(line, statedKind), when, NotesFromLine(line), guide, list, ref missingDate);
+            var window = line;
+            for (var j = i + 1; j < lines.Count; j++)
+            {
+                if (ReadGlucose(lines[j], mmolContext) is not null)
+                    break;
+                window += " " + lines[j];
+            }
+
+            var when = ReadWhen(window, guide) ?? ReadWhen(line, guide);
+            AddReading(value.Value, ReadKind(window, statedKind), when, NotesFromLine(window), window, guide, list, ref missingDate);
             if (list.Count >= MaxReadings)
                 break;
         }
@@ -276,7 +286,7 @@ public static class SugarFileParser
             ?? CombineDateAndTime(ReadNamed(map, DateNames), ReadNamed(map, TimeNames), guide);
         var kindText = ReadNamed(map, KindNames) ?? string.Join(" ", map.Values);
         var notes = ReadNamed(map, NoteNames);
-        AddReading(value.Value, ReadKind(kindText, statedKind), when, notes, guide, list, ref missingDate);
+        AddReading(value.Value, ReadKind(kindText, statedKind), when, notes, string.Join(" ", map.Values), guide, list, ref missingDate);
         return true;
     }
 
@@ -298,7 +308,7 @@ public static class SugarFileParser
 
         var when = CombineDateAndTime(Cell("when").Length > 0 ? Cell("when") : Cell("date"), Cell("time"), guide)
             ?? ReadWhen(string.Join(" ", row), guide);
-        AddReading(value.Value, ReadKind(Cell("kind").Length > 0 ? Cell("kind") : string.Join(" ", row), statedKind), when, Cell("notes"), guide, list, ref missingDate);
+        AddReading(value.Value, ReadKind(Cell("kind").Length > 0 ? Cell("kind") : string.Join(" ", row), statedKind), when, Cell("notes"), string.Join(" ", row), guide, list, ref missingDate);
         return true;
     }
 
@@ -311,14 +321,14 @@ public static class SugarFileParser
         ref int missingDate)
     {
         var joined = string.Join(" ", row);
-        if (BloodPressurePair.IsMatch(joined))
+        if (LooksLikeBloodPressure(joined))
             return;
 
         var value = ReadGlucose(joined, mmolContext);
         if (value is null)
             return;
 
-        AddReading(value.Value, ReadKind(joined, statedKind), ReadWhen(joined, guide), NotesFromLine(joined), guide, list, ref missingDate);
+        AddReading(value.Value, ReadKind(joined, statedKind), ReadWhen(joined, guide), NotesFromLine(joined), joined, guide, list, ref missingDate);
     }
 
     private static void AddReading(
@@ -326,11 +336,15 @@ public static class SugarFileParser
         SugarKind kind,
         DateTime? recordedAt,
         string? fileNotes,
+        string? clockText,
         BloodPressureImportGuide guide,
         List<ImportedSugarReading> list,
         ref int missingDate)
     {
-        var when = recordedAt ?? guide.Combine(guide.DocumentDate, null) ?? guide.StatedWhen;
+        var clock = ReadClock(clockText);
+        var when = recordedAt;
+        if (when is null || when.Value.TimeOfDay == TimeSpan.Zero)
+            when = guide.Combine(when ?? guide.DocumentDate, clock) ?? when ?? guide.StatedWhen;
         if (when is null || when == default)
         {
             missingDate++;
@@ -344,14 +358,49 @@ public static class SugarFileParser
         list.Add(new ImportedSugarReading(value, kind, when.Value, notes));
     }
 
+    private static List<ImportedSugarReading> ApplyDocumentDate(
+        string body,
+        List<ImportedSugarReading> found,
+        BloodPressureImportGuide guide,
+        SugarKind? statedKind,
+        bool mmolContext,
+        ref int missingDate)
+    {
+        if (found.Count > 0 || missingDate == 0)
+            return found;
+
+        var recovered = guide.DocumentDate ?? guide.StatedWhen ?? FindDocumentDate(body, guide, null);
+        if (recovered is null)
+            return found;
+
+        missingDate = 0;
+        var retryMissing = 0;
+        var recoveredGuide = guide.WithStatedWhen(recovered.Value);
+        var retry = TryFreeText(body, recoveredGuide, statedKind, mmolContext, ref retryMissing);
+        if (retry.Count == 0)
+            retry = TryTable(body, recoveredGuide, statedKind, mmolContext, ref retryMissing);
+        missingDate = retryMissing;
+        return retry;
+    }
+
+    private static readonly Regex DateOrClockRegex = new(
+        @"\b(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}/\d{1,2}/\d{2,4}|\d{1,2}:\d{2}(?::\d{2})?\s*(?:[APap][Mm])?)\b",
+        RegexOptions.Compiled);
+
     private static decimal? ReadGlucose(string? text, bool mmolContext)
     {
-        if (string.IsNullOrWhiteSpace(text) || BloodPressurePair.IsMatch(text))
+        if (string.IsNullOrWhiteSpace(text) || LooksLikeBloodPressure(text))
             return null;
 
+        decimal? withoutUnit = null;
         foreach (Match match in GlucoseRegex.Matches(text))
         {
             if (!decimal.TryParse(match.Groups["value"].Value, NumberStyles.Number, CultureInfo.InvariantCulture, out var raw))
+                continue;
+            var after = match.Index + match.Length;
+            if ((match.Index > 0 && char.IsDigit(text[match.Index - 1]))
+                || (after < text.Length && char.IsDigit(text[after]))
+                || LooksLikeDateOrClockFragment(text, match))
                 continue;
 
             var unit = match.Groups["unit"].Value;
@@ -363,11 +412,33 @@ public static class SugarFileParser
                 return Math.Round(raw * MmolToMgDl, 1, MidpointRounding.AwayFromZero);
             }
 
-            if (raw is >= 20m and <= 800m)
+            if (raw is < 20m or > 800m)
+                continue;
+            if (!string.IsNullOrWhiteSpace(unit))
                 return raw;
+            withoutUnit ??= raw;
         }
 
-        return null;
+        return withoutUnit;
+    }
+
+    private static bool LooksLikeDateOrClockFragment(string text, Match match)
+    {
+        if (!string.IsNullOrWhiteSpace(match.Groups["unit"].Value))
+            return false;
+
+        foreach (Match stamp in DateOrClockRegex.Matches(text))
+        {
+            if (match.Index >= stamp.Index && match.Index < stamp.Index + stamp.Length)
+                return true;
+        }
+
+        var after = match.Index + match.Length;
+        if (after < text.Length && text[after] is '/' or '-' or ':')
+            return true;
+        if (match.Index > 0 && text[match.Index - 1] is '/' or '-' or ':')
+            return true;
+        return false;
     }
 
     private static SugarKind ReadKind(string? text, SugarKind? statedKind)
@@ -411,7 +482,63 @@ public static class SugarFileParser
     {
         if (DobRegex.IsMatch(text))
             return null;
-        return BloodPressureFileParser.FindWhen(text, guide.DateOrder);
+        var parsed = BloodPressureFileParser.FindWhen(text, guide.DateOrder);
+        if (parsed is DateTime when && when.TimeOfDay == TimeSpan.Zero)
+        {
+            var clock = Regex.Match(text, @"\b(?<hour>[01]?\d|2[0-3]):(?<minute>[0-5]\d)(?::[0-5]\d)?\s*(?<ampm>[APap][Mm])?\b");
+            if (clock.Success
+                && int.TryParse(clock.Groups["hour"].Value, out var hour)
+                && int.TryParse(clock.Groups["minute"].Value, out var minute))
+            {
+                var ampm = clock.Groups["ampm"].Value;
+                if (ampm.StartsWith("P", StringComparison.OrdinalIgnoreCase) && hour < 12)
+                    hour += 12;
+                if (ampm.StartsWith("A", StringComparison.OrdinalIgnoreCase) && hour == 12)
+                    hour = 0;
+                if (hour is >= 0 and <= 23)
+                    return when.Date + new TimeSpan(hour, minute, 0);
+            }
+        }
+
+        return parsed;
+    }
+
+    private static bool LooksLikeBloodPressure(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            return false;
+
+        foreach (Match match in BloodPressurePair.Matches(text))
+        {
+            var parts = match.Value.Split('/');
+            if (parts.Length != 2
+                || !int.TryParse(parts[0].Trim(), out var systolic)
+                || !int.TryParse(parts[1].Trim(), out var diastolic))
+                continue;
+            if (systolic is >= 70 and <= 250 && diastolic is >= 40 and <= 150 && systolic > diastolic)
+                return true;
+        }
+
+        return false;
+    }
+
+    private static TimeSpan? ReadClock(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text) || DobRegex.IsMatch(text))
+            return null;
+
+        var clock = Regex.Match(text, @"\b(?<hour>[01]?\d|2[0-3]):(?<minute>[0-5]\d)(?::[0-5]\d)?\s*(?<ampm>[APap][Mm])?\b");
+        if (!clock.Success
+            || !int.TryParse(clock.Groups["hour"].Value, out var hour)
+            || !int.TryParse(clock.Groups["minute"].Value, out var minute))
+            return null;
+
+        var ampm = clock.Groups["ampm"].Value;
+        if (ampm.StartsWith("P", StringComparison.OrdinalIgnoreCase) && hour < 12)
+            hour += 12;
+        if (ampm.StartsWith("A", StringComparison.OrdinalIgnoreCase) && hour == 12)
+            hour = 0;
+        return hour is >= 0 and <= 23 ? new TimeSpan(hour, minute, 0) : null;
     }
 
     private static DateTime? CombineDateAndTime(string? date, string? time, BloodPressureImportGuide guide)

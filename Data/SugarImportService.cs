@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.Options;
 
 namespace MedicalManager.Data;
@@ -358,7 +359,7 @@ public sealed class SugarImportService(
                 row.RecordedAt == item.RecordedAt);
             if (duplicate is not null)
             {
-                if (ShouldReplaceNotes(duplicate.Notes, notes))
+                if (ShouldReplaceNotes(duplicate.Notes, notes, guide))
                 {
                     duplicate.Notes = notes;
                     await records.SaveSugarAsync(duplicate);
@@ -427,15 +428,50 @@ public sealed class SugarImportService(
         return "Imported from file";
     }
 
-    private static bool ShouldReplaceNotes(string? existingNotes, string? incomingNotes)
+    private static bool ShouldReplaceNotes(string? existingNotes, string? incomingNotes, BloodPressureImportGuide guide)
     {
         if (string.IsNullOrWhiteSpace(existingNotes))
             return !string.IsNullOrWhiteSpace(incomingNotes);
-        if (string.IsNullOrWhiteSpace(incomingNotes))
-            return false;
+
         var existing = existingNotes.Trim();
         if (existing.Equals("Imported from file", StringComparison.OrdinalIgnoreCase))
-            return !incomingNotes.Trim().Equals("Imported from file", StringComparison.OrdinalIgnoreCase);
+        {
+            if (!string.IsNullOrWhiteSpace(incomingNotes))
+                return !incomingNotes.Trim().Equals("Imported from file", StringComparison.OrdinalIgnoreCase);
+            return guide.MentionsEntryNotes || guide.LeaveNotesBlank;
+        }
+
+        if (string.IsNullOrWhiteSpace(incomingNotes) || existing.Equals(incomingNotes.Trim(), StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        var incoming = incomingNotes.Trim();
+        var existingCore = existing.TrimEnd('.', '!', '?');
+        if (incoming.Contains(existingCore, StringComparison.OrdinalIgnoreCase)
+            && incoming.Length > existing.Length)
+            return true;
+
+        return NotesSwallowedInstruction(existing, incoming, guide);
+    }
+
+    private static bool NotesSwallowedInstruction(string existing, string incoming, BloodPressureImportGuide guide)
+    {
+        if (existing.Length <= incoming.Length)
+            return false;
+
+        var lead = existing.Split('.', 2)[0].Trim();
+        if (lead.Length < 2 || !incoming.StartsWith(lead, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        foreach (var sentence in Regex.Split(guide.Combined, @"(?<=[\.!?])\s+"))
+        {
+            var fragment = sentence.Trim().TrimEnd('.', '!', '?');
+            if (fragment.Length < 18)
+                continue;
+            if (existing.Contains(fragment, StringComparison.OrdinalIgnoreCase)
+                && !incoming.Contains(fragment, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+
         return false;
     }
 
@@ -819,10 +855,14 @@ public sealed class SugarImportService(
             return LoadedContent.Fail(extracted.Error);
 
         var text = extracted.Text;
-        if (extracted.IsImage && SugarFileParser.Analyze(text, fileName: extracted.FileName ?? fileName).Readings.Count == 0)
+        if (string.IsNullOrWhiteSpace(text)
+            && (extracted.IsImage || extracted.Images.Count > 0)
+            && SugarFileParser.Analyze(text, fileName: extracted.FileName ?? fileName).Readings.Count == 0)
         {
-            var sugarText = SugarOcr.Read(bytes, webHost.ContentRootPath);
-            if (SugarOcr.CountGlucose(sugarText) > SugarOcr.CountGlucose(text))
+            var sugarText = extracted.IsImage
+                ? SugarOcr.Read(bytes, webHost.ContentRootPath)
+                : string.Join('\n', extracted.Images.Select(image => SugarOcr.Read(image.Bytes, webHost.ContentRootPath)));
+            if (!string.IsNullOrWhiteSpace(sugarText))
                 text = sugarText;
         }
 
@@ -1003,12 +1043,30 @@ public sealed class SugarImportService(
             {
                 if (guide.LeaveNotesBlank)
                     return item.Notes is null ? item : item with { Notes = null };
-                if (!string.IsNullOrWhiteSpace(item.Notes))
+                if (!string.IsNullOrWhiteSpace(item.Notes) && NotesMatchInstruction(item.Notes, guide))
                     return item;
-                var notes = guide.ResolveNotes(null);
+                var notes = guide.ResolveNotes(item.Notes);
                 return string.Equals(notes, item.Notes, StringComparison.Ordinal) ? item : item with { Notes = notes };
             })
             .ToList();
+    }
+
+    private static bool NotesMatchInstruction(string notes, BloodPressureImportGuide guide)
+    {
+        if (string.IsNullOrWhiteSpace(guide.StatedNotes))
+            return true;
+
+        var lead = Regex.Replace(guide.StatedNotes, @"[<\[\{][^>\]\}]+[>\]\}]", " ");
+        lead = Regex.Replace(lead, @"\s+", " ").Trim().Trim(':', '-', ' ');
+        if (lead.Length < 2)
+            return true;
+        if (!notes.StartsWith(lead, StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (!guide.StatedNotes.Contains('<') && !guide.StatedNotes.Contains('[') && !guide.StatedNotes.Contains('{'))
+            return true;
+
+        var remainder = notes[lead.Length..].Trim(' ', ':', '-', '.');
+        return remainder.Length >= 2;
     }
 
     private static string BuildPrompt(SugarImportRequest request, LoadedContent loaded)

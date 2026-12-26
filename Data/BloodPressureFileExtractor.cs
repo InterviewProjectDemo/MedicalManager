@@ -38,14 +38,14 @@ public static class BloodPressureFileExtractor
         {
             return kind switch
             {
-                FileKind.Image => FromImage(bytes, fileName, contentType, contentRoot),
+                FileKind.Image => FromImage(bytes, fileName, contentType, contentRoot, sugarReadings),
                 FileKind.Pdf => FromPdf(bytes, fileName, contentRoot, sugarReadings),
                 FileKind.Excel => FromExcel(bytes, fileName),
                 FileKind.Docx => FromDocx(bytes, fileName),
                 FileKind.Html => FromPlain(StripHtml(Decode(bytes)), fileName, "text/html"),
                 FileKind.Rtf => FromPlain(StripRtf(Decode(bytes)), fileName, "application/rtf"),
                 FileKind.Text => FromPlain(Decode(bytes), fileName, contentType ?? "text/plain"),
-                _ => FromUnknown(bytes, fileName, contentType, contentRoot)
+                _ => FromUnknown(bytes, fileName, contentType, contentRoot, sugarReadings)
             };
         }
         catch (Exception)
@@ -73,11 +73,16 @@ public static class BloodPressureFileExtractor
         byte[] bytes,
         string? fileName,
         string? contentType,
-        string? contentRoot)
+        string? contentRoot,
+        bool sugarReadings)
     {
         var type = GuessImageType(bytes, fileName, contentType);
         string ocr;
-        if (DialysisReportReader.LooksLikeReport(bytes, fileName, null))
+        if (sugarReadings)
+        {
+            ocr = SugarOcr.Read(bytes, contentRoot);
+        }
+        else if (DialysisReportReader.LooksLikeReport(bytes, fileName, null))
         {
             ocr = DialysisReportReader.TryRead(bytes, contentRoot) ?? BloodPressureOcr.Read(bytes, contentRoot);
         }
@@ -111,7 +116,7 @@ public static class BloodPressureFileExtractor
             images.AddRange(RenderPdfPages(bytes));
             if (string.IsNullOrWhiteSpace(text) && images.Count > 0)
             {
-                var ocr = ReadPdfPages(images, fileName, contentRoot);
+                var ocr = ReadPdfPages(images, fileName, contentRoot, sugarReadings);
                 if (!string.IsNullOrWhiteSpace(ocr))
                     text = ocr;
             }
@@ -166,13 +171,14 @@ public static class BloodPressureFileExtractor
         byte[] bytes,
         string? fileName,
         string? contentType,
-        string? contentRoot)
+        string? contentRoot,
+        bool sugarReadings)
     {
         if (LooksLikePlainBytes(bytes))
             return FromPlain(Decode(bytes), fileName, contentType ?? "text/plain");
 
         if (LooksLikeImage(bytes))
-            return FromImage(bytes, fileName, contentType, contentRoot);
+            return FromImage(bytes, fileName, contentType, contentRoot, sugarReadings);
 
         return ExtractedBloodPressureFile.Fail(
             "The assistant can read PNG, JPG, PDF, Excel, Word, CSV, and other common files. Try one of those, or paste a screenshot.");
@@ -191,24 +197,27 @@ public static class BloodPressureFileExtractor
             ? SugarFileParser.Analyze(text, fileName: fileName).Readings.Count > 0
             : BloodPressureFileParser.Analyze(text).Readings.Count > 0;
 
-    private static string ReadPdfPages(IReadOnlyList<VisionImage> images, string? fileName, string? contentRoot)
+    private static string ReadPdfPages(IReadOnlyList<VisionImage> images, string? fileName, string? contentRoot, bool sugarReadings)
     {
         var pages = new string[images.Count];
         if (images.Count == 1)
         {
-            pages[0] = ReadPdfPage(images[0], fileName, contentRoot);
+            pages[0] = ReadPdfPage(images[0], fileName, contentRoot, sugarReadings);
         }
         else
         {
             Parallel.For(0, images.Count, index =>
-                pages[index] = ReadPdfPage(images[index], fileName, contentRoot));
+                pages[index] = ReadPdfPage(images[index], fileName, contentRoot, sugarReadings));
         }
 
         return string.Join('\n', pages);
     }
 
-    private static string ReadPdfPage(VisionImage image, string? fileName, string? contentRoot)
+    private static string ReadPdfPage(VisionImage image, string? fileName, string? contentRoot, bool sugarReadings)
     {
+        if (sugarReadings)
+            return SugarOcr.Read(image.Bytes, contentRoot);
+
         if (DialysisReportReader.LooksLikeReport(image.Bytes, fileName, null))
             return DialysisReportReader.TryRead(image.Bytes, contentRoot) ?? BloodPressureOcr.Read(image.Bytes, contentRoot);
 
