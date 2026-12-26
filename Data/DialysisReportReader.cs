@@ -930,11 +930,11 @@ public static class DialysisReportReader
     private static SKBitmap Threshold(SKBitmap source)
     {
         var gray = new SKBitmap(source.Width, source.Height);
+        var pixels = PixelView.From(source);
         for (var y = 0; y < source.Height; y++)
         for (var x = 0; x < source.Width; x++)
         {
-            var color = source.GetPixel(x, y);
-            var value = (int)(0.299 * color.Red + 0.587 * color.Green + 0.114 * color.Blue);
+            var value = pixels.Luma(x, y);
             gray.SetPixel(x, y, value < 170 ? SKColors.Black : SKColors.White);
         }
 
@@ -1469,12 +1469,10 @@ public static class DialysisReportReader
     private static bool[,] Binarize(SKBitmap source, int threshold)
     {
         var bits = new bool[source.Height, source.Width];
+        var pixels = PixelView.From(source);
         for (var y = 0; y < source.Height; y++)
         for (var x = 0; x < source.Width; x++)
-        {
-            var color = source.GetPixel(x, y);
-            bits[y, x] = (int)(0.299 * color.Red + 0.587 * color.Green + 0.114 * color.Blue) < threshold;
-        }
+            bits[y, x] = pixels.Luma(x, y) < threshold;
 
         return bits;
     }
@@ -1565,15 +1563,114 @@ public static class DialysisReportReader
     private static SKBitmap ToGray(SKBitmap source)
     {
         var gray = new SKBitmap(source.Width, source.Height, SKColorType.Gray8, SKAlphaType.Opaque);
-        for (var y = 0; y < source.Height; y++)
-        for (var x = 0; x < source.Width; x++)
+        var pixels = PixelView.From(source);
+        var wrote = false;
+        try
         {
-            var color = source.GetPixel(x, y);
-            var value = (byte)Math.Clamp((int)(0.299 * color.Red + 0.587 * color.Green + 0.114 * color.Blue), 0, 255);
-            gray.SetPixel(x, y, new SKColor(value, value, value));
+            var destination = gray.GetPixelSpan();
+            if (destination.Length >= gray.RowBytes * gray.Height)
+            {
+                for (var y = 0; y < source.Height; y++)
+                for (var x = 0; x < source.Width; x++)
+                    destination[y * gray.RowBytes + x] = (byte)Math.Clamp(pixels.Luma(x, y), 0, 255);
+                wrote = true;
+            }
+        }
+        catch
+        {
+            wrote = false;
+        }
+
+        if (!wrote)
+        {
+            for (var y = 0; y < source.Height; y++)
+            for (var x = 0; x < source.Width; x++)
+            {
+                var value = (byte)Math.Clamp(pixels.Luma(x, y), 0, 255);
+                gray.SetPixel(x, y, new SKColor(value, value, value));
+            }
         }
 
         return gray;
+    }
+
+    private readonly struct PixelView
+    {
+        private readonly SKBitmap _bitmap;
+        private readonly byte[]? _bytes;
+        private readonly int _rowBytes;
+        private readonly int _bytesPerPixel;
+        private readonly SKColorType _colorType;
+
+        private PixelView(SKBitmap bitmap, byte[]? bytes, int rowBytes, int bytesPerPixel, SKColorType colorType)
+        {
+            _bitmap = bitmap;
+            _bytes = bytes;
+            _rowBytes = rowBytes;
+            _bytesPerPixel = bytesPerPixel;
+            _colorType = colorType;
+        }
+
+        public static PixelView From(SKBitmap bitmap)
+        {
+            try
+            {
+                var bytesPerPixel = Math.Max(1, bitmap.BytesPerPixel);
+                var needed = bitmap.Height <= 0
+                    ? 0
+                    : (bitmap.Height - 1) * bitmap.RowBytes + bitmap.Width * bytesPerPixel;
+                var span = bitmap.GetPixelSpan();
+                if (needed > 0 && span.Length >= needed)
+                    return new PixelView(bitmap, span.ToArray(), bitmap.RowBytes, bytesPerPixel, bitmap.ColorType);
+            }
+            catch
+            {
+                // Fall back to GetPixel when the bitmap cannot expose a packed buffer.
+            }
+
+            return new PixelView(bitmap, null, bitmap.RowBytes, bitmap.BytesPerPixel, bitmap.ColorType);
+        }
+
+        public int Luma(int x, int y)
+        {
+            byte red;
+            byte green;
+            byte blue;
+            if (_bytes is null || _bytesPerPixel <= 0)
+            {
+                var color = _bitmap.GetPixel(x, y);
+                red = color.Red;
+                green = color.Green;
+                blue = color.Blue;
+            }
+            else if (_bytesPerPixel == 1)
+            {
+                red = green = blue = _bytes[y * _rowBytes + x];
+            }
+            else if (_colorType is SKColorType.Rgba8888 or SKColorType.Rgb888x)
+            {
+                var offset = y * _rowBytes + x * _bytesPerPixel;
+                red = _bytes[offset];
+                green = _bytes[offset + 1];
+                blue = _bytes[offset + 2];
+            }
+            else if (_colorType == SKColorType.Bgra8888)
+            {
+                var offset = y * _rowBytes + x * _bytesPerPixel;
+                blue = _bytes[offset];
+                green = _bytes[offset + 1];
+                red = _bytes[offset + 2];
+            }
+            else
+            {
+                var color = _bitmap.GetPixel(x, y);
+                red = color.Red;
+                green = color.Green;
+                blue = color.Blue;
+            }
+
+            return (int)(0.299 * red + 0.587 * green + 0.114 * blue);
+        }
     }
 
     private static SKBitmap Crop(SKBitmap source, int x, int y, int width, int height)

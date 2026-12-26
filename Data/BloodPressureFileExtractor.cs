@@ -282,7 +282,7 @@ public static class BloodPressureFileExtractor
                 }
 
                 page++;
-                if (page >= 4)
+                if (page >= 12)
                     break;
             }
         }

@@ -819,7 +819,7 @@ public sealed class SugarImportService(
             return LoadedContent.Fail(extracted.Error);
 
         var text = extracted.Text;
-        if (extracted.IsImage)
+        if (extracted.IsImage && SugarFileParser.Analyze(text, fileName: extracted.FileName ?? fileName).Readings.Count == 0)
         {
             var sugarText = SugarOcr.Read(bytes, webHost.ContentRootPath);
             if (SugarOcr.CountGlucose(sugarText) > SugarOcr.CountGlucose(text))

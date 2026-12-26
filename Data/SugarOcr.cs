@@ -18,10 +18,10 @@ public static class SugarOcr
         {
             using var engine = new TesseractEngine(tessdata, "eng", EngineMode.Default);
             var original = ReadPix(engine, imageBytes, PageSegMode.Auto);
-            var preparedBytes = PrepareImage(imageBytes);
-            var prepared = preparedBytes.AsSpan().SequenceEqual(imageBytes)
-                ? ""
-                : ReadPix(engine, preparedBytes, PageSegMode.Auto);
+            var preparedImage = PrepareImage(imageBytes);
+            var prepared = preparedImage.Scaled
+                ? ReadPix(engine, preparedImage.Bytes, PageSegMode.Auto)
+                : "";
             var best = CountGlucose(prepared) > CountGlucose(original) ? prepared : original;
             if (CountGlucose(best) > 0)
                 return best;
@@ -45,13 +45,13 @@ public static class SugarOcr
         return page.GetText()?.Trim() ?? "";
     }
 
-    private static byte[] PrepareImage(byte[] imageBytes)
+    private static PreparedImage PrepareImage(byte[] imageBytes)
     {
         try
         {
             using var bitmap = SKBitmap.Decode(imageBytes);
             if (bitmap is null)
-                return imageBytes;
+                return new PreparedImage(imageBytes, false);
 
             SKBitmap? scaled = null;
             var source = bitmap;
@@ -66,16 +66,21 @@ public static class SugarOcr
                     source = scaled;
             }
 
+            if (scaled is null)
+                return new PreparedImage(imageBytes, false);
+
             using (scaled)
             using (var image = SKImage.FromBitmap(source))
             using (var encoded = image.Encode(SKEncodedImageFormat.Png, 100))
-                return encoded?.ToArray() ?? imageBytes;
+                return new PreparedImage(encoded?.ToArray() ?? imageBytes, encoded is not null);
         }
         catch
         {
-            return imageBytes;
+            return new PreparedImage(imageBytes, false);
         }
     }
+
+    private readonly record struct PreparedImage(byte[] Bytes, bool Scaled);
 
     private static string? FindTessdata(string? contentRoot)
     {

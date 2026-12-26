@@ -367,6 +367,48 @@ public static class BloodPressureFileParser
         {
             int? pulse = numbers.Count >= 3 && numbers[2] is >= 30 and <= 220 ? numbers[2] : null;
             AddReading(numbers[0], numbers[1], pulse, FirstWhen(row, guide), guide.ResolveNotes(null), guide, list, ref missingDate);
+            return;
+        }
+
+        TryPressuresAfterWhen(joined, FirstWhen(row, guide), guide, list, ref missingDate);
+    }
+
+    // OCR of column reports often drops the slash, so a line is "date time 137 60" instead of "137/60".
+    private static readonly Regex LooseNumberRegex = new(@"\b\d{2,3}\b", RegexOptions.Compiled);
+
+    private static void TryPressuresAfterWhen(
+        string line,
+        DateTime? when,
+        BloodPressureImportGuide guide,
+        List<ImportedBloodPressureReading> list,
+        ref int missingDate)
+    {
+        if (DobRegex.IsMatch(line))
+            return;
+
+        var lineWhen = ParseWhen(line, order: guide.DateOrder);
+        if (lineWhen is DateTime parsed && parsed.TimeOfDay != TimeSpan.Zero)
+            when = parsed;
+        else if (when is DateTime dateOnly && dateOnly.TimeOfDay == TimeSpan.Zero && ReadClock(line) is TimeSpan clock)
+            when = dateOnly.Date + clock;
+        if (when is null)
+            return;
+
+        var remainder = WhenRegex.Replace(line, " ");
+        remainder = ClockRegex.Replace(remainder, " ");
+        var numbers = LooseNumberRegex.Matches(remainder)
+            .Select(match => ParseInt(match.Value))
+            .Where(value => value is not null)
+            .Select(value => value!.Value)
+            .ToList();
+        for (var i = 0; i < numbers.Count - 1; i++)
+        {
+            if (!LooksLikePressure(numbers[i], numbers[i + 1]))
+                continue;
+
+            int? pulse = i + 2 < numbers.Count && numbers[i + 2] is >= 30 and <= 220 ? numbers[i + 2] : null;
+            AddReading(numbers[i], numbers[i + 1], pulse, when, guide.ResolveNotes(null), guide, list, ref missingDate);
+            return;
         }
     }
 
